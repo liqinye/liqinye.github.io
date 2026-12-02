@@ -1,6 +1,9 @@
 # Newest first. `emoji` is decorative (hidden from screen readers); `icon` (an SVG in _includes/news-icons/, e.g. a project's own mark)
 # replaces the emoji when present; `text` supports inline HTML/Markdown links and should fit two lines at the 38rem measure (≈ 170 characters).
 # The AlphaBet and Forecast-Dojo items are the owner's own wording (Nov 2026), in the voice of their LinkedIn announcements; the project logos stay in front.
+- date: 2026-12-01
+  emoji: "✍️"
+  text: "New blog post, [To Std or Not to Std?](/blog/to-std-or-not-to-std/): in GRPO, std normalization is a harmless knob on fixed rewards, but on forecasts and confidence it quietly changes the objective."
 - date: 2026-10-15
   icon: alphabet.svg   # the AlphaBet mark (α + star), from the project site's favicon
   text: "Can RL elevate LLMs' agentic forecasting capabilities? Our work, [AlphaBet](https://arxiv.org/abs/2610.22684), explores how reinforcement learning improves evidence gathering and probabilistic forecasting over time."

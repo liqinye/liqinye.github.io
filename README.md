@@ -198,7 +198,7 @@ To replace the current site with this one:
 
 Old URLs keep working: `/publications/` is a real page again, `/#research` still lands on "Selected Publications",
 `/photography/` → `/misc/` (the page is now called Misc; `redirects/photography.html`), and the old al-folio paths that Google may still hold —
-`/blog/` → `/`, `/projects/` → `/publications/`, `/books/` → `/misc/`, and `/news/` → `/#news` since the separate News page was dropped on
+`/projects/` → `/publications/`, `/books/` → `/misc/`, and `/news/` → `/#news` since the separate News page was dropped on
 2026-11-01 — the home section lists the five newest items with a chevron toggle for the rest (`redirects/*.html`, all `noindex` with a canonical to the target); `/cv/` embeds `assets/pdf/liqin-cv.pdf`,
 which the viewer's toolbar also opens in a new tab and downloads.
 

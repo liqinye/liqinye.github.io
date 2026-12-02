@@ -1,0 +1,838 @@
+---
+layout: default
+title: "To Std or Not to Std?"
+permalink: /blog/to-std-or-not-to-std/
+description: "Std normalization in GRPO: a tuning knob on some rewards, a silent change of objective on others."
+stylesheet: /assets/css/post.css
+date: 2026-12-01
+---
+{%- comment -%} Blog post. The site chrome (head, nav, footer, theme toggle, the external-link-new-tab script) comes from
+_layouts/default.html and its includes; this page carries only the KaTeX tags, the <article>, and the post's own scripts
+(contents scrollspy, the Figure 4 crosshair, reference/note popovers, scroll-box focus, deep-link scroll, print). The style
+block became assets/css/post.css (loaded via the stylesheet front matter above). Source: the hand-built HTML the author wrote. {%- endcomment -%}
+
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous" onerror="window.katexCssFailed=1">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/contrib/auto-render.min.js" integrity="sha384-bjyGPfbij8/NDKJhSGZNP/khQVgtHUE5exjm4Ydllo42FwIgYsdLO2lXGmRBf5Mz" crossorigin="anonymous"></script>
+
+    <article class="post" aria-labelledby="post-title">
+
+      <header class="post-head">
+        <h1 id="post-title">To Std or Not to Std?</h1>
+        <p class="post-head__dek">A tuning knob on some rewards, a silent change of objective on others.</p>
+        <p class="post-head__meta meta"><span class="post-head__author">Liqin Ye</span><span class="sep">·</span><time datetime="2026-12-01">Dec 1, 2026</time><span class="sep">·</span>12 min read</p>
+      </header>
+
+      <div class="post-main">
+        <nav class="post-toc" aria-label="Contents">
+          <ol role="list">
+            <li><a href="#group-scale">Every group gets its own scale</a></li>
+            <li><a href="#prompt-weighting">Deterministic rewards: std reweights prompts</a></li>
+            <li><a href="#outcome-weighting">Stochastic outcomes: std reweights outcomes</a></li>
+            <li><a href="#effective-target">What the standardized update optimizes instead</a></li>
+            <li><a href="#evidence">In practice: accuracy holds, calibration breaks</a></li>
+            <li><a href="#guideline">So, to std or not to std?</a></li>
+            <li><a href="#references">References</a></li>
+            <li><a href="#cite-this">Citation</a></li>
+          </ol>
+        </nav>
+        <div class="post-body prose">
+
+          <div class="tldr" role="note" aria-labelledby="tldr-label">
+            <span class="tldr__label" id="tldr-label">TL;DR</span>
+            <ul role="list">
+              <li><span class="tldr__text">If the reward is fixed once the response is written (math, code), std normalization reweights prompts. It is an optimization choice.</span> <span class="verdict">Try both</span></li>
+              <li><span class="tldr__text">If the reward depends on an unknown outcome the group shares (forecasts, confidence, bets), it reweights outcomes and changes what the model learns.</span> <span class="verdict verdict--drop">Drop it</span></li>
+            </ul>
+          </div>
+
+          <p>GRPO<sup class="cite">[<a href="#ref-1" aria-label="Reference 1">1</a>]</sup> is now one of the most widely used algorithms for training LLMs with reinforcement learning, in part because it needs no critic. For each prompt, it samples \(G\) responses, scores them with rewards \(r_1,\dots,r_G\), and weights each response’s update by its advantage:</p>
+
+          <div class="eq">\[
+A_i^{\mathrm{std}}
+=
+\frac{r_i-\bar r}{\hat\sigma_r+\epsilon},
+\]</div>
+
+          <p>where \(\bar r\) and \(\hat\sigma_r\) are the mean and standard deviation of the group’s rewards and \(\epsilon\) is a small constant. The formula has two parts: subtracting the mean, which serves as a critic-free baseline, and dividing by the standard deviation, which normalizes the reward scale.</p>
+
+          <p>The second part, std normalization, is contested. Dr. GRPO<sup class="cite">[<a href="#ref-2" aria-label="Reference 2">2</a>]</sup> argues that it biases training, because prompts whose rewards vary less end up weighted more, and removes it. <em>Why GRPO Needs Normalization</em><sup class="cite">[<a href="#ref-3" aria-label="Reference 3">3</a>]</sup> argues the opposite: it acts as an adaptive scaling of the gradient and speeds up optimization. Meanwhile, papers that train models to report probabilities<sup class="cite">[<a href="#ref-4" aria-label="Reference 4">4</a>–<a href="#ref-7" aria-label="Reference 7">7</a>]</sup> turn it off, because it was found to push models toward overconfidence.</p>
+
+          <p>We ran into the question ourselves while training AlphaBet<sup class="cite">[<a href="#ref-8" aria-label="Reference 8">8</a>]</sup>, an LLM agent that forecasts real-world events. The reward was a <em>proper scoring rule</em>, negative Brier loss or log score, which rewards reporting the true probability. With every other setting identical, we ran GRPO with and without std (Figure 1).</p>
+
+          <figure class="fig" id="fig-1">
+            <ul class="viz-legend" role="list">
+              <li><svg class="viz viz-key viz-key--line" viewBox="0 0 24 12" aria-hidden="true"><line class="line line--std" x1="1" y1="6" x2="23" y2="6"/><circle class="dot dot--std" cx="12" cy="6" r="3.5"/></svg>GRPO with std</li>
+              <li><svg class="viz viz-key viz-key--line" viewBox="0 0 24 12" aria-hidden="true"><line class="line line--center" x1="1" y1="6" x2="23" y2="6"/><path class="dot dot--center" d="M12 1.2l4.8 4.8-4.8 4.8-4.8-4.8z"/></svg>GRPO without std</li>
+              <li><span class="key-line key-line--ref" aria-hidden="true"></span>Before training</li>
+            </ul>
+            <div class="panels panels--stack">
+              <div class="panel">
+                <p class="panel__title">Trained with Brier reward</p>
+                <svg class="viz" viewBox="0 0 300 100" role="img" aria-labelledby="abl-b-brier-t abl-b-brier-d">
+                  <title id="abl-b-brier-t">Brier over training, Brier reward</title>
+                  <desc id="abl-b-brier-d">Trained with Brier reward. Brier score, lower is better: both runs start at 0.731. With std it improves to about 0.69 at step 19, then worsens again to 0.715 at step 39. Without std it improves almost steadily to 0.668.</desc>
+                  <text x="0" y="11" class="t-strong">Brier ↓</text>
+                  <line class="grid" x1="34" y1="78.5" x2="232" y2="78.5"/><line class="grid" x1="34" y1="57" x2="232" y2="57"/><line class="grid" x1="34" y1="35.5" x2="232" y2="35.5"/>
+                  <line class="axis" x1="34" y1="92" x2="232" y2="92"/>
+                  <text x="28" y="82.5" text-anchor="end" class="t-muted">0.68</text><text x="28" y="61" text-anchor="end" class="t-muted">0.72</text><text x="28" y="39.5" text-anchor="end" class="t-muted">0.76</text>
+                  <line class="ref" x1="34" y1="51" x2="232" y2="51"/>
+                  <path class="line line--std" d="M34 51 L49.2 56.5 L69.5 66.6 L89.8 65.6 L110.2 70.8 L130.5 73.4 L150.8 67.3 L171.1 63.9 L191.4 61.7 L211.7 55.5 L232 59.9"/>
+                  <path class="line line--center" d="M34 51 L49.2 62.8 L69.5 69.9 L89.8 65.2 L110.2 74.1 L130.5 71 L150.8 72.7 L171.1 77.2 L191.4 80.6 L211.7 80.2 L232 85.2"/>
+                  <circle class="dot dot--std" cx="232" cy="59.9" r="4"/>
+                  <path class="dot dot--center" d="M232 80.4l4.8 4.8-4.8 4.8-4.8-4.8z"/>
+                  <text x="39" y="46" class="t-label">0.731</text>
+                  <text x="241" y="63.9" class="t-label">0.715</text>
+                  <text x="241" y="89.2" class="t-label">0.668</text>
+                </svg>
+                <svg class="viz" viewBox="0 0 300 100" role="img" aria-labelledby="abl-b-log-t abl-b-log-d">
+                  <title id="abl-b-log-t">Log score over training, Brier reward</title>
+                  <desc id="abl-b-log-d">Trained with Brier reward. Log score, higher is better: both runs start at −1.758. With std it improves to about −1.58 at step 19, then falls to −1.812 at step 39, below where it started. Without std it improves almost steadily to −1.497.</desc>
+                  <text x="0" y="11" class="t-strong">Log score ↑</text>
+                  <line class="grid" x1="34" y1="75.9" x2="232" y2="75.9"/><line class="grid" x1="34" y1="57" x2="232" y2="57"/><line class="grid" x1="34" y1="38.1" x2="232" y2="38.1"/>
+                  <line class="axis" x1="34" y1="92" x2="232" y2="92"/>
+                  <text x="28" y="79.9" text-anchor="end" class="t-muted">−2.0</text><text x="28" y="61" text-anchor="end" class="t-muted">−1.8</text><text x="28" y="42.1" text-anchor="end" class="t-muted">−1.6</text>
+                  <line class="ref" x1="34" y1="53" x2="232" y2="53"/>
+                  <path class="line line--std" d="M34 53 L49.2 47.2 L69.5 40.6 L89.8 40.9 L110.2 36.9 L130.5 36.3 L150.8 37.8 L171.1 41.2 L191.4 42.8 L211.7 52.6 L232 58.1"/>
+                  <path class="line line--center" d="M34 53 L49.2 43.9 L69.5 36.7 L89.8 38.9 L110.2 33.7 L130.5 35.1 L150.8 33 L171.1 32.8 L191.4 31.9 L211.7 30.4 L232 28.4"/>
+                  <circle class="dot dot--std" cx="232" cy="58.1" r="4"/>
+                  <path class="dot dot--center" d="M232 23.6l4.8 4.8-4.8 4.8-4.8-4.8z"/>
+                  <text x="39" y="68" class="t-label">−1.758</text>
+                  <text x="241" y="62.1" class="t-label">−1.812</text>
+                  <text x="241" y="32.4" class="t-label">−1.497</text>
+                </svg>
+                <svg class="viz" viewBox="0 0 300 128" role="img" aria-labelledby="abl-b-acc-t abl-b-acc-d">
+                  <title id="abl-b-acc-t">Top-1 accuracy over training, Brier reward</title>
+                  <desc id="abl-b-acc-d">Trained with Brier reward. Top-1 accuracy, higher is better: both runs start at 41.6% and rise, crossing several times. After 39 steps, with std 47.3%, without std 45.7%.</desc>
+                  <text x="0" y="11" class="t-strong">Top-1 accuracy ↑</text>
+                  <line class="grid" x1="34" y1="74.1" x2="232" y2="74.1"/><line class="grid" x1="34" y1="57.8" x2="232" y2="57.8"/><line class="grid" x1="34" y1="41.5" x2="232" y2="41.5"/><line class="grid" x1="34" y1="25.3" x2="232" y2="25.3"/>
+                  <line class="axis" x1="34" y1="92" x2="232" y2="92"/>
+                  <text x="28" y="78.1" text-anchor="end" class="t-muted">42%</text><text x="28" y="61.8" text-anchor="end" class="t-muted">44%</text><text x="28" y="45.5" text-anchor="end" class="t-muted">46%</text><text x="28" y="29.3" text-anchor="end" class="t-muted">48%</text><line class="axis" x1="34" y1="92" x2="34" y2="96"/><text x="34" y="109" text-anchor="middle" class="t-muted">0</text><line class="axis" x1="84.8" y1="92" x2="84.8" y2="96"/><text x="84.8" y="109" text-anchor="middle" class="t-muted">10</text><line class="axis" x1="135.5" y1="92" x2="135.5" y2="96"/><text x="135.5" y="109" text-anchor="middle" class="t-muted">20</text><line class="axis" x1="186.3" y1="92" x2="186.3" y2="96"/><text x="186.3" y="109" text-anchor="middle" class="t-muted">30</text><line class="axis" x1="232" y1="92" x2="232" y2="96"/><text x="232" y="109" text-anchor="middle" class="t-muted">39</text><text x="133" y="125" text-anchor="middle" class="t-muted">training rollout step</text>
+                  <line class="ref" x1="34" y1="77.3" x2="232" y2="77.3"/>
+                  <path class="line line--std" d="M34 77.3 L49.2 67 L69.5 55.3 L89.8 58.5 L110.2 49.9 L130.5 39.1 L150.8 48.3 L171.1 47.3 L191.4 47.9 L211.7 35.6 L232 31"/>
+                  <path class="line line--center" d="M34 77.3 L49.2 67.6 L69.5 53.7 L89.8 59.4 L110.2 50.7 L130.5 55.8 L150.8 54 L171.1 44.1 L191.4 40 L211.7 47 L232 44.4"/>
+                  <circle class="dot dot--std" cx="232" cy="31" r="4"/>
+                  <path class="dot dot--center" d="M232 39.6l4.8 4.8-4.8 4.8-4.8-4.8z"/>
+                  <text x="45" y="89.3" class="t-label">41.6%</text>
+                  <text x="241" y="35" class="t-label">47.3%</text>
+                  <text x="241" y="48.4" class="t-label">45.7%</text>
+                </svg>
+              </div>
+              <div class="panel">
+                <p class="panel__title">Trained with log reward</p>
+                <svg class="viz" viewBox="0 0 300 100" role="img" aria-labelledby="abl-l-brier-t abl-l-brier-d">
+                  <title id="abl-l-brier-t">Brier over training, log reward</title>
+                  <desc id="abl-l-brier-d">Trained with log reward. Brier score, lower is better: both runs start at 0.731. With std it dips to about 0.71 at step 3, then worsens steadily to 0.774 at step 39, above where it started. Without std it improves to about 0.68 by step 19 and stays there, ending at 0.681.</desc>
+                  <text x="0" y="11" class="t-strong">Brier ↓</text>
+                  <line class="grid" x1="34" y1="78.5" x2="232" y2="78.5"/><line class="grid" x1="34" y1="57" x2="232" y2="57"/><line class="grid" x1="34" y1="35.5" x2="232" y2="35.5"/>
+                  <line class="axis" x1="34" y1="92" x2="232" y2="92"/>
+                  <text x="28" y="82.5" text-anchor="end" class="t-muted">0.68</text><text x="28" y="61" text-anchor="end" class="t-muted">0.72</text><text x="28" y="39.5" text-anchor="end" class="t-muted">0.76</text>
+                  <line class="ref" x1="34" y1="51" x2="232" y2="51"/>
+                  <path class="line line--std" d="M34 51 L49.2 63.2 L69.5 58.7 L89.8 58.7 L110.2 56 L130.5 49.6 L150.8 47.9 L171.1 45.9 L191.4 41.1 L211.7 32.9 L232 27.9"/>
+                  <path class="line line--center" d="M34 51 L49.2 65.6 L69.5 69.5 L89.8 71.8 L110.2 76.6 L130.5 79.3 L150.8 75.8 L171.1 75.9 L191.4 77 L211.7 81.1 L232 77.9"/>
+                  <circle class="dot dot--std" cx="232" cy="27.9" r="4"/>
+                  <path class="dot dot--center" d="M232 73.1l4.8 4.8-4.8 4.8-4.8-4.8z"/>
+                  <text x="39" y="46" class="t-label">0.731</text>
+                  <text x="241" y="31.9" class="t-label">0.774</text>
+                  <text x="241" y="81.9" class="t-label">0.681</text>
+                </svg>
+                <svg class="viz" viewBox="0 0 300 100" role="img" aria-labelledby="abl-l-log-t abl-l-log-d">
+                  <title id="abl-l-log-t">Log score over training, log reward</title>
+                  <desc id="abl-l-log-d">Trained with log reward. Log score, higher is better: both runs start at −1.758. With std it improves to about −1.65 at step 11, then falls steadily to −2.106 at step 39. Without std it improves to about −1.51 by step 19 and stays there, ending at −1.519.</desc>
+                  <text x="0" y="11" class="t-strong">Log score ↑</text>
+                  <line class="grid" x1="34" y1="75.9" x2="232" y2="75.9"/><line class="grid" x1="34" y1="57" x2="232" y2="57"/><line class="grid" x1="34" y1="38.1" x2="232" y2="38.1"/>
+                  <line class="axis" x1="34" y1="92" x2="232" y2="92"/>
+                  <text x="28" y="79.9" text-anchor="end" class="t-muted">−2.0</text><text x="28" y="61" text-anchor="end" class="t-muted">−1.8</text><text x="28" y="42.1" text-anchor="end" class="t-muted">−1.6</text>
+                  <line class="ref" x1="34" y1="53" x2="232" y2="53"/>
+                  <path class="line line--std" d="M34 53 L49.2 43.7 L69.5 43 L89.8 42.5 L110.2 44.7 L130.5 50.6 L150.8 52.5 L171.1 57 L191.4 61.5 L211.7 72.5 L232 86"/>
+                  <path class="line line--center" d="M34 53 L49.2 40.9 L69.5 36.2 L89.8 33.2 L110.2 31.6 L130.5 29.8 L150.8 31.2 L171.1 31.1 L191.4 32.1 L211.7 29.3 L232 30.4"/>
+                  <circle class="dot dot--std" cx="232" cy="86" r="4"/>
+                  <path class="dot dot--center" d="M232 25.6l4.8 4.8-4.8 4.8-4.8-4.8z"/>
+                  <text x="39" y="68" class="t-label">−1.758</text>
+                  <text x="241" y="90" class="t-label">−2.106</text>
+                  <text x="241" y="34.4" class="t-label">−1.519</text>
+                </svg>
+                <svg class="viz" viewBox="0 0 300 128" role="img" aria-labelledby="abl-l-acc-t abl-l-acc-d">
+                  <title id="abl-l-acc-t">Top-1 accuracy over training, log reward</title>
+                  <desc id="abl-l-acc-d">Trained with log reward. Top-1 accuracy, higher is better: both runs start at 41.6% and rise, crossing several times. After 39 steps, with std 46.9%, without std 45.1%.</desc>
+                  <text x="0" y="11" class="t-strong">Top-1 accuracy ↑</text>
+                  <line class="grid" x1="34" y1="74.1" x2="232" y2="74.1"/><line class="grid" x1="34" y1="57.8" x2="232" y2="57.8"/><line class="grid" x1="34" y1="41.5" x2="232" y2="41.5"/><line class="grid" x1="34" y1="25.3" x2="232" y2="25.3"/>
+                  <line class="axis" x1="34" y1="92" x2="232" y2="92"/>
+                  <text x="28" y="78.1" text-anchor="end" class="t-muted">42%</text><text x="28" y="61.8" text-anchor="end" class="t-muted">44%</text><text x="28" y="45.5" text-anchor="end" class="t-muted">46%</text><text x="28" y="29.3" text-anchor="end" class="t-muted">48%</text><line class="axis" x1="34" y1="92" x2="34" y2="96"/><text x="34" y="109" text-anchor="middle" class="t-muted">0</text><line class="axis" x1="84.8" y1="92" x2="84.8" y2="96"/><text x="84.8" y="109" text-anchor="middle" class="t-muted">10</text><line class="axis" x1="135.5" y1="92" x2="135.5" y2="96"/><text x="135.5" y="109" text-anchor="middle" class="t-muted">20</text><line class="axis" x1="186.3" y1="92" x2="186.3" y2="96"/><text x="186.3" y="109" text-anchor="middle" class="t-muted">30</text><line class="axis" x1="232" y1="92" x2="232" y2="96"/><text x="232" y="109" text-anchor="middle" class="t-muted">39</text><text x="133" y="125" text-anchor="middle" class="t-muted">training rollout step</text>
+                  <line class="ref" x1="34" y1="77.3" x2="232" y2="77.3"/>
+                  <path class="line line--std" d="M34 77.3 L49.2 60.7 L69.5 56.2 L89.8 49.4 L110.2 56.2 L130.5 50.3 L150.8 48.6 L171.1 35.6 L191.4 38.7 L211.7 42.4 L232 34.6"/>
+                  <path class="line line--center" d="M34 77.3 L49.2 60.2 L69.5 57.4 L89.8 57.4 L110.2 49.6 L130.5 43.5 L150.8 47.4 L171.1 54.4 L191.4 42.4 L211.7 47.7 L232 49"/>
+                  <circle class="dot dot--std" cx="232" cy="34.6" r="4"/>
+                  <path class="dot dot--center" d="M232 44.2l4.8 4.8-4.8 4.8-4.8-4.8z"/>
+                  <text x="45" y="89.3" class="t-label">41.6%</text>
+                  <text x="241" y="38.6" class="t-label">46.9%</text>
+                  <text x="241" y="53" class="t-label">45.1%</text>
+                </svg>
+              </div>
+            </div>
+            <figcaption><span class="fig__num">Figure 1.</span> The std ablation in AlphaBet<sup class="cite">[<a href="#ref-8" aria-label="Reference 8">8</a>]</sup>: GRPO with and without std, under Brier reward and log reward.</figcaption>
+          </figure>
+
+          <p>Accuracy is nearly the same, but the Brier and log scores diverge sharply during training. So std normalization helps in some cases and hurts in others. How can such a small normalization lead to such different outcomes? To answer that, we first need to look at what it does.</p>
+
+          <h2 id="group-scale">Every group gets its own scale</h2>
+
+          <p>Start with the safe half. Subtracting the group mean, \(A_i^{\mathrm{center}}=r_i-\bar r\), keeps the direction of the expected update. For independent, on-policy samples, it only shrinks it by the constant factor \(1-1/G\).<sup class="cite">[<a href="#ref-5" aria-label="Reference 5">5</a>,&#8239;<a href="#ref-8" aria-label="Reference 8">8</a>]</sup></p>
+
+          <p>Dividing by the standard deviation is different. Each group is rescaled by the spread of its own rewards until its advantages have unit spread. A training step adds up the updates from many groups, so the divisor decides how much each group counts. And we do not set the divisor. It is whatever spread the group’s rewards happen to have.</p>
+
+          <p>So the question to ask is: <strong>what makes one group’s rewards more spread out than another’s?</strong> There are three possible answers.</p>
+
+          <ul class="points">
+            <li><strong>The prompt.</strong> On some prompts the model’s responses split into right and wrong; on others they all score about the same. This is the case Dr. GRPO<sup class="cite">[<a href="#ref-2" aria-label="Reference 2">2</a>]</sup> pointed at.</li>
+            <li><strong>The outcome.</strong> If responses are scored against something revealed only afterwards, the same responses can be far apart in reward under one outcome and close together under another. The scale then depends on what happened.</li>
+            <li><strong>The sample.</strong> A small group gives a rough estimate of the spread, one that depends on which responses happened to be drawn.</li>
+          </ul>
+
+          <p>The next two sections take the prompt and the outcome in turn. The sample is mostly a small-group effect, and shows up along the way.</p>
+
+          <h2 id="prompt-weighting">Deterministic rewards: std reweights prompts</h2>
+
+          <p>Consider first a deterministic reward, where a verifier gives the same response the same reward every time, as in math or code. This is the setting both sides of the debate study. Here, std normalization only changes how much each prompt counts.</p>
+
+          <p>The reason is that the std is a property of the prompt. With a 0/1 reward, a large group’s reward std is \(\sqrt{s_x(1-s_x)}\), where \(s_x\) is the current policy’s success rate on prompt \(x\), so</p>
+
+          <div class="eq">\[
+g_x^{\mathrm{std}}
+\approx
+\frac{1}{\sqrt{s_x(1-s_x)}+\epsilon}
+\,g_x^{\mathrm{center}}.
+\]</div>
+
+          <p>Within a prompt, nothing changes direction. Correct responses still go up and incorrect ones still go down. Across prompts, each one gets a multiplier of 2 at a success rate of 50%, 3.3 at 10% or 90%, and about 10 at 1% or 99%. Prompts the model almost always or almost never solves are turned up.</p>
+
+          <p>Both sides of the debate are describing this reweighting. Dr. GRPO<sup class="cite">[<a href="#ref-2" aria-label="Reference 2">2</a>]</sup> judges it against the average-reward objective and calls it <em>question-level difficulty bias</em>. Ge et al.<sup class="cite">[<a href="#ref-3" aria-label="Reference 3">3</a>]</sup> judge it by optimization and show that it can speed up training, with a benefit that depends on how much prompts differ in reward spread.</p>
+
+          <p>So on deterministic tasks, std normalization is an optimization choice. It shifts training effort between prompts without changing what counts as a good response. Whether that shift helps is an empirical matter, best settled by an ablation on the task at hand.</p>
+
+          <h2 id="outcome-weighting">Stochastic outcomes: std reweights outcomes</h2>
+
+          <p>With a deterministic reward, the verdict on a response is fixed. An answer is right or wrong, and grading it again never changes that. Many tasks are different, because the response is judged against an outcome that is still open when the model answers, such as the result of an experiment, a user’s choice, or a future event. The outcome becomes certain only once it is observed. Until then, all that exists is a probability.</p>
+
+          <p>This changes what std normalization does. In the previous section the std was a property of the prompt, so dividing by it only reweighted prompts. Here the same response earns a high reward under one outcome and a low reward under another, so the spread of rewards within a group depends on which outcome occurred. Dividing by that spread now reweights outcomes, so that some count for more than their probability and others for less. And reweighting outcomes, unlike reweighting prompts, changes which response is best.</p>
+
+          <p>To see how, we focus from here on forecasting, the most direct example of such a task and the setting of Figure 1. The model reports the probability that an event will happen and is scored once the event resolves. Below, we work through a toy example.</p>
+
+          <p>Consider an event whose chance of happening, given everything known at forecast time, is 60% (its <em>true probability</em>). This number cannot be observed in reality, since we only ever see whether the event happened. For illustration, suppose we know it. The model reports a probability \(p\) and receives the negative Brier loss,</p>
+
+          <div class="eq">\[
+r(p,Y)=-(p-Y)^2,
+\qquad
+Y\sim\operatorname{Bernoulli}(0.6),
+\]</div>
+
+          <p>where \(Y\) is 1 if the event happens and 0 otherwise. Averaged over outcomes, this reward is \(-(p-0.6)^2-0.24\), which is highest at \(p=0.6\). Reporting the truth pays best, as a proper scoring rule should.</p>
+
+          <p>GRPO, however, does not see averages. It compares sampled responses under one realized outcome. Suppose a group contains two reports, \(p_-=0.55\) and \(p_+=0.65\). They are equally far from 0.6, so they earn the same expected reward and training should prefer neither. Figure 2 shows the advantage of the higher report under each outcome.</p>
+
+          <figure class="fig" id="fig-2">
+            <div class="panels">
+              <div class="panel">
+                <p class="panel__title"><span class="panel__key panel__key--center" aria-hidden="true"></span>Centered advantage of the 0.65 report</p>
+                <svg class="viz" viewBox="0 0 300 208" role="img" aria-labelledby="toy-c-t toy-c-d">
+                  <title id="toy-c-t">Centered advantage of the 0.65 report under each outcome</title>
+                  <desc id="toy-c-d">If the outcome is Yes, 60% of the time, the advantage is +0.04 and the group standard deviation is 0.04. If it is No, 40% of the time, the advantage is −0.06 and the group standard deviation is 0.06. Weighted by probability, the contributions are +0.024 and −0.024 and cancel.</desc>
+                  <text x="97.4" y="12" text-anchor="middle" class="t-strong">Yes</text>
+                  <text x="97.4" y="27" text-anchor="middle" class="t-muted">60% of the time</text>
+                  <text x="228.4" y="12" text-anchor="middle" class="t-strong">No</text>
+                  <text x="228.4" y="27" text-anchor="middle" class="t-muted">40% of the time</text>
+                  <text x="97.4" y="43" text-anchor="middle" class="t-muted">group std 0.04</text>
+                  <text x="228.4" y="43" text-anchor="middle" class="t-muted">group std 0.06</text>
+                  <rect class="wash wash--center" x="20" y="74" width="154.8" height="44"/>
+                  <rect class="wash wash--center" x="176.8" y="118" width="103.2" height="66"/>
+                  <line class="axis" x1="20" y1="118" x2="280" y2="118"/>
+                  <line class="edge edge--center" x1="20" y1="74" x2="174.8" y2="74"/>
+                  <line class="edge edge--center" x1="176.8" y1="184" x2="280" y2="184"/>
+                  <text x="14" y="122" text-anchor="end" class="t-muted">0</text>
+                  <text x="97.4" y="66" text-anchor="middle" class="t-strong">+0.04</text>
+                  <text x="169.8" y="188" text-anchor="end" class="t-strong">−0.06</text>
+                  <text x="97.4" y="100" text-anchor="middle" class="t-plain">0.6 × 0.04 = 0.024</text>
+                  <text x="228.4" y="147.5" text-anchor="middle" class="t-plain">0.4 × 0.06</text>
+                  <text x="228.4" y="162.5" text-anchor="middle" class="t-plain">= 0.024</text>
+                </svg>
+                <p class="panel__note">Equal areas: the two outcomes cancel.</p>
+              </div>
+              <div class="panel">
+                <p class="panel__title"><span class="panel__key panel__key--std" aria-hidden="true"></span>Standardized advantage of the 0.65 report</p>
+                <svg class="viz" viewBox="0 0 300 208" role="img" aria-labelledby="toy-s-t toy-s-d">
+                  <title id="toy-s-t">Standardized advantage of the 0.65 report under each outcome</title>
+                  <desc id="toy-s-d">Each outcome is divided by its own group standard deviation: 0.04 if Yes, 0.06 if No. The advantage becomes +1 if Yes, 60% of the time, and −1 if No, 40% of the time. Weighted by probability, the contributions are +0.6 and −0.4, leaving +0.2. Dividing both outcomes by 0.04 would have left −1.5 for No and kept the balance.</desc>
+                  <text x="97.4" y="12" text-anchor="middle" class="t-strong">Yes</text>
+                  <text x="97.4" y="27" text-anchor="middle" class="t-muted">60% of the time</text>
+                  <text x="228.4" y="12" text-anchor="middle" class="t-strong">No</text>
+                  <text x="228.4" y="27" text-anchor="middle" class="t-muted">40% of the time</text>
+                  <text x="97.4" y="43" text-anchor="middle" class="t-strong">÷ 0.04</text>
+                  <text x="228.4" y="43" text-anchor="middle" class="t-strong">÷ 0.06</text>
+                  <rect class="wash wash--std" x="20" y="74" width="154.8" height="44"/>
+                  <rect class="wash wash--std" x="176.8" y="118" width="103.2" height="44"/>
+                  <line class="axis" x1="20" y1="118" x2="280" y2="118"/>
+                  <line class="edge edge--std" x1="20" y1="74" x2="174.8" y2="74"/>
+                  <line class="edge edge--std" x1="176.8" y1="162" x2="280" y2="162"/>
+                  <path class="ghost" d="M176.8 162V184H280V162"/>
+                  <text x="169.8" y="188" text-anchor="end" class="t-muted">−1.5</text>
+                  <text x="280" y="201" text-anchor="end" class="t-muted">what ÷ 0.04 would have left</text>
+                  <text x="14" y="122" text-anchor="end" class="t-muted">0</text>
+                  <text x="97.4" y="66" text-anchor="middle" class="t-strong">+1</text>
+                  <text x="169.8" y="166" text-anchor="end" class="t-strong">−1</text>
+                  <text x="97.4" y="100" text-anchor="middle" class="t-plain">0.6 × 1 = 0.6</text>
+                  <text x="228.4" y="144" text-anchor="middle" class="t-plain">0.4 × 1 = 0.4</text>
+                </svg>
+                <p class="panel__note">Unequal areas: a net push toward 0.65.</p>
+              </div>
+            </div>
+            <figcaption><span class="fig__num">Figure 2.</span> The advantage of the 0.65 report under each outcome. Width is how often the outcome occurs and height is the advantage, so area is that outcome’s contribution to the expected advantage.</figcaption>
+          </figure>
+
+          <p>Averaged over outcomes, the expected advantage of the higher report is</p>
+
+          <div class="eq">\[
+\begin{aligned}
+\mathbb E_Y[A_{0.65}^{\mathrm{center}}]
+&amp;=0.6(0.04)+0.4(-0.06)=0,\\[3pt]
+\mathbb E_Y[A_{0.65}^{\mathrm{std}}]
+&amp;=0.6(1)+0.4(-1)=0.2.
+\end{aligned}
+\]</div>
+
+          <div class="note-end">
+          <p>Without std normalization, a frequent small gain <span class="nowrap">(\(+0.04\))</span> and a rarer, larger loss <span class="nowrap">(\(-0.06\))</span> cancel exactly, which is how the Brier reward keeps the two reports level. Std normalization rescales both to 1, so the higher report comes out ahead simply because it wins more often.<sup class="note-ref" aria-hidden="true">a</sup><span class="sidenote" id="note-a" role="note"><span class="label sidenote__label">Note a</span> The numbers ignore \(\epsilon\) and use divisor \(G\) for the group std, and neither choice matters. Divisor \(G-1\) rescales the standardized advantages by a common positive factor, and with any \(\epsilon&gt;0\) the higher report’s expected advantage is still \(0.024[1/(0.04+\epsilon)-1/(0.06+\epsilon)]&gt;0\). Summing the Brier score over both classes instead of using \((p-Y)^2\) changes it only by a constant factor. The average is over outcomes for the same report, while within a group the advantages still sum to zero. For a policy that samples the higher report with probability \(w=\operatorname{sigmoid}(\theta)\) and \(G=2\), the expected group-average score-function update is \(w(1-w)\mathbb E_Y[A_{0.65}\mid\text{mixed group}]\), so it favors 0.65.</span></p>
+
+          <p><strong>Std normalization keeps which report won and discards by how much. But the size of each win and loss is exactly what teaches the model the <span class="nowrap">right probability.</span></strong></p>
+          </div>
+
+          <h2 id="effective-target">What the standardized update optimizes instead</h2>
+
+          <p>The example used two hand-picked reports, but the effect is not a quirk of those numbers. It holds for any policy, any reward, and any number of outcomes, and one formula tells us what the standardized update is optimizing.</p>
+
+          <p>Start with a prompt \(x\), which holds everything the model can see. The outcome is still open and takes each value \(y\) with true probability \(q_y=\Pr(Y=y\mid x)\). The policy samples a response \(o\) from \(\pi_\theta(o\mid x)\) and earns a reward \(S(o,y)\) that depends on both the response and the outcome. The responses in a group are sampled independently and, as in forecasting, are all scored against the one outcome that occurs.</p>
+
+          <p>For each possible outcome, define</p>
+
+          <div class="eq">\[
+\sigma_y
+=
+\operatorname{Std}_{o\sim\pi_\theta(\cdot\mid x)}
+[S(o,y)].
+\]</div>
+
+          <p>This is not the uncertainty of the event itself. It measures <strong>how much the current policy’s responses would differ in reward if the outcome were \(y\)</strong>.</p>
+
+          <p>Write \(g_y=\mathbb E_o[\nabla_\theta\log\pi_\theta(o\mid x)\,S(o,y)]\) for the update the policy would receive if the outcome were always \(y\). Without std, the expected update is \(\sum_y q_y\,g_y\) up to the factor \(1-1/G\): each outcome counts as often as it happens. With std, in the large-group limit, it becomes</p>
+
+          <div class="eq">\[
+g_{\mathrm{std}}
+=
+\sum_y\frac{q_y}{\sigma_y+\epsilon}\,g_y.
+\]</div>
+
+          <p>The original outcome weights were \(q_y\). Now they are \(q_y/(\sigma_y+\epsilon)\), or after normalizing,</p>
+
+          <div class="eq">\[
+\boxed{
+\widetilde q_y
+=
+\frac{q_y/(\sigma_y+\epsilon)}
+{\sum_z q_z/(\sigma_z+\epsilon)}.
+}
+\]</div>
+
+          <p><strong>The standardized update behaves as if outcomes occurred with probability \(\widetilde q\) instead of \(q\).</strong> Outcomes on which the policy’s responses disagree most are counted less than their true probability, and outcomes on which they agree are counted more. With a strictly proper score, the report is therefore pulled toward \(\widetilde q\) instead of \(q\). Proposition 2 of AlphaBet<sup class="cite">[<a href="#ref-8" aria-label="Reference 8">8</a>]</sup> gives the exact statement and proof.</p>
+
+          <figure class="fig" id="fig-3">
+            <div class="panels panels--stack">
+              <div class="panel">
+                <p class="panel__title">(a) The example: expected reward of each report</p>
+                <svg class="viz" viewBox="0 0 300 104" role="img" aria-labelledby="hill-c-t hill-c-d">
+                  <title id="hill-c-t">Without std: the summit is the truth</title>
+                  <desc id="hill-c-d">Expected Brier reward of each possible report under the true outcome distribution, relative to the best report. The curve peaks at a report of 60%. The 55% and 65% reports sit at the same height.</desc>
+                  <text x="0" y="11" class="t-strong">Without std: the summit is the truth</text>
+                  <line class="grid" x1="24" y1="30" x2="276" y2="30"/>
+                  <line class="axis" x1="24" y1="96" x2="276" y2="96"/>
+                  <line class="guide" x1="117.6" y1="24" x2="117.6" y2="96"/>
+                  <text x="123.6" y="90" class="t-muted">truth 60%</text>
+                  <path class="line line--center" d="M24 61 L24.7 60.5 L25.4 60 L26.2 59.6 L26.9 59.1 L27.6 58.6 L28.3 58.2 L29 57.7 L29.8 57.3 L30.5 56.8 L31.2 56.4 L31.9 56 L32.6 55.5 L33.4 55.1 L34.1 54.7 L34.8 54.2 L35.5 53.8 L36.2 53.4 L37 53 L37.7 52.6 L38.4 52.2 L39.1 51.8 L39.8 51.4 L40.6 51 L41.3 50.6 L42 50.2 L42.7 49.8 L43.4 49.4 L44.2 49.1 L44.9 48.7 L45.6 48.3 L46.3 48 L47 47.6 L47.8 47.2 L48.5 46.9 L49.2 46.5 L49.9 46.2 L50.6 45.9 L51.4 45.5 L52.1 45.2 L52.8 44.8 L53.5 44.5 L54.2 44.2 L55 43.9 L55.7 43.6 L56.4 43.2 L57.1 42.9 L57.8 42.6 L58.6 42.3 L59.3 42 L60 41.7 L60.7 41.4 L61.4 41.2 L62.2 40.9 L62.9 40.6 L63.6 40.3 L64.3 40 L65 39.8 L65.8 39.5 L66.5 39.2 L67.2 39 L67.9 38.7 L68.6 38.5 L69.4 38.2 L70.1 38 L70.8 37.7 L71.5 37.5 L72.2 37.3 L73 37 L73.7 36.8 L74.4 36.6 L75.1 36.4 L75.8 36.2 L76.6 36 L77.3 35.7 L78 35.5 L78.7 35.3 L79.4 35.1 L80.2 35 L80.9 34.8 L81.6 34.6 L82.3 34.4 L83 34.2 L83.8 34 L84.5 33.9 L85.2 33.7 L85.9 33.5 L86.6 33.4 L87.4 33.2 L88.1 33.1 L88.8 32.9 L89.5 32.8 L90.2 32.6 L91 32.5 L91.7 32.4 L92.4 32.2 L93.1 32.1 L93.8 32 L94.6 31.9 L95.3 31.8 L96 31.7 L96.7 31.5 L97.4 31.4 L98.2 31.3 L98.9 31.2 L99.6 31.1 L100.3 31.1 L101 31 L101.8 30.9 L102.5 30.8 L103.2 30.7 L103.9 30.7 L104.6 30.6 L105.4 30.5 L106.1 30.5 L106.8 30.4 L107.5 30.4 L108.2 30.3 L109 30.3 L109.7 30.2 L110.4 30.2 L111.1 30.1 L111.8 30.1 L112.6 30.1 L113.3 30.1 L114 30 L114.7 30 L115.4 30 L116.2 30 L116.9 30 L117.6 30 L118.3 30 L119 30 L119.8 30 L120.5 30 L121.2 30 L121.9 30.1 L122.6 30.1 L123.4 30.1 L124.1 30.1 L124.8 30.2 L125.5 30.2 L126.2 30.3 L127 30.3 L127.7 30.4 L128.4 30.4 L129.1 30.5 L129.8 30.5 L130.6 30.6 L131.3 30.7 L132 30.7 L132.7 30.8 L133.4 30.9 L134.2 31 L134.9 31.1 L135.6 31.1 L136.3 31.2 L137 31.3 L137.8 31.4 L138.5 31.5 L139.2 31.7 L139.9 31.8 L140.6 31.9 L141.4 32 L142.1 32.1 L142.8 32.2 L143.5 32.4 L144.2 32.5 L145 32.6 L145.7 32.8 L146.4 32.9 L147.1 33.1 L147.8 33.2 L148.6 33.4 L149.3 33.5 L150 33.7 L150.7 33.9 L151.4 34 L152.2 34.2 L152.9 34.4 L153.6 34.6 L154.3 34.8 L155 35 L155.8 35.1 L156.5 35.3 L157.2 35.5 L157.9 35.7 L158.6 36 L159.4 36.2 L160.1 36.4 L160.8 36.6 L161.5 36.8 L162.2 37 L163 37.3 L163.7 37.5 L164.4 37.7 L165.1 38 L165.8 38.2 L166.6 38.5 L167.3 38.7 L168 39 L168.7 39.2 L169.4 39.5 L170.2 39.8 L170.9 40 L171.6 40.3 L172.3 40.6 L173 40.9 L173.8 41.2 L174.5 41.4 L175.2 41.7 L175.9 42 L176.6 42.3 L177.4 42.6 L178.1 42.9 L178.8 43.2 L179.5 43.6 L180.2 43.9 L181 44.2 L181.7 44.5 L182.4 44.8 L183.1 45.2 L183.8 45.5 L184.6 45.9 L185.3 46.2 L186 46.5 L186.7 46.9 L187.4 47.2 L188.2 47.6 L188.9 48 L189.6 48.3 L190.3 48.7 L191 49.1 L191.8 49.4 L192.5 49.8 L193.2 50.2 L193.9 50.6 L194.6 51 L195.4 51.4 L196.1 51.8 L196.8 52.2 L197.5 52.6 L198.2 53 L199 53.4 L199.7 53.8 L200.4 54.2 L201.1 54.7 L201.8 55.1 L202.6 55.5 L203.3 56 L204 56.4 L204.7 56.8 L205.4 57.3 L206.2 57.7 L206.9 58.2 L207.6 58.6 L208.3 59.1 L209 59.6 L209.8 60 L210.5 60.5 L211.2 61 L211.9 61.5 L212.6 61.9 L213.4 62.4 L214.1 62.9 L214.8 63.4 L215.5 63.9 L216.2 64.4 L217 64.9 L217.7 65.4 L218.4 65.9 L219.1 66.4 L219.8 67 L220.6 67.5 L221.3 68 L222 68.5 L222.7 69.1 L223.4 69.6 L224.2 70.2 L224.9 70.7 L225.6 71.3 L226.3 71.8 L227 72.4 L227.8 72.9 L228.5 73.5 L229.2 74 L229.9 74.6 L230.6 75.2 L231.4 75.8 L232.1 76.3 L232.8 76.9 L233.5 77.5 L234.2 78.1 L235 78.7 L235.7 79.3 L236.4 79.9 L237.1 80.5 L237.8 81.1 L238.6 81.7 L239.3 82.4 L240 83 L240.7 83.6 L241.4 84.2 L242.2 84.9 L242.9 85.5 L243.6 86.1 L244.3 86.8 L245 87.4 L245.8 88.1 L246.5 88.7 L247.2 89.4 L247.9 90.1 L248.6 90.7 L249.4 91.4 L250.1 92.1 L250.8 92.7 L251.5 93.4 L252.2 94.1 L253 94.8 L253.7 95.5"/>
+                  <circle class="dot dot--center" cx="81.6" cy="34.6" r="4.5"/>
+                  <circle class="dot dot--center" cx="153.6" cy="34.6" r="4.5"/>
+                  <text x="81.6" y="52.6" text-anchor="middle" class="t-label">55%</text>
+                  <text x="153.6" y="52.6" text-anchor="middle" class="t-label">65%</text>
+                </svg>
+                <svg class="viz" viewBox="0 0 300 132" role="img" aria-labelledby="hill-s-t hill-s-d">
+                  <title id="hill-s-t">With std: the summit has moved</title>
+                  <desc id="hill-s-d">Expected Brier reward of each possible report under the reweighted outcome distribution, relative to the best report. The curve peaks at a report of 69%. The 65% report sits near the top and the 55% report well below it.</desc>
+                  <text x="0" y="11" class="t-strong">With std: the summit has moved</text>
+                  <line class="grid" x1="24" y1="30" x2="276" y2="30"/>
+                  <line class="axis" x1="24" y1="96" x2="276" y2="96"/><line class="axis" x1="45.6" y1="96" x2="45.6" y2="100"/><text x="45.6" y="113" text-anchor="middle" class="t-muted">50%</text><line class="axis" x1="117.6" y1="96" x2="117.6" y2="100"/><text x="117.6" y="113" text-anchor="middle" class="t-muted">60%</text><line class="axis" x1="189.6" y1="96" x2="189.6" y2="100"/><text x="189.6" y="113" text-anchor="middle" class="t-muted">70%</text><line class="axis" x1="261.6" y1="96" x2="261.6" y2="100"/><text x="261.6" y="113" text-anchor="middle" class="t-muted">80%</text><text x="150" y="129" text-anchor="middle" class="t-muted">reported probability</text>
+                  <line class="guide" x1="117.6" y1="24" x2="117.6" y2="96"/>
+                  <line class="guide guide--std" x1="184.1" y1="24" x2="184.1" y2="96"/>
+                  <text x="190.1" y="90" class="t-muted">summit 69%</text>
+                  <path class="line line--std" d="M47.8 95.7 L48.5 95 L49.2 94.3 L49.9 93.6 L50.6 93 L51.4 92.3 L52.1 91.6 L52.8 90.9 L53.5 90.3 L54.2 89.6 L55 88.9 L55.7 88.3 L56.4 87.6 L57.1 87 L57.8 86.3 L58.6 85.7 L59.3 85.1 L60 84.4 L60.7 83.8 L61.4 83.2 L62.2 82.6 L62.9 81.9 L63.6 81.3 L64.3 80.7 L65 80.1 L65.8 79.5 L66.5 78.9 L67.2 78.3 L67.9 77.7 L68.6 77.1 L69.4 76.5 L70.1 75.9 L70.8 75.4 L71.5 74.8 L72.2 74.2 L73 73.7 L73.7 73.1 L74.4 72.5 L75.1 72 L75.8 71.4 L76.6 70.9 L77.3 70.3 L78 69.8 L78.7 69.2 L79.4 68.7 L80.2 68.2 L80.9 67.7 L81.6 67.1 L82.3 66.6 L83 66.1 L83.8 65.6 L84.5 65.1 L85.2 64.6 L85.9 64.1 L86.6 63.6 L87.4 63.1 L88.1 62.6 L88.8 62.1 L89.5 61.6 L90.2 61.1 L91 60.7 L91.7 60.2 L92.4 59.7 L93.1 59.2 L93.8 58.8 L94.6 58.3 L95.3 57.9 L96 57.4 L96.7 57 L97.4 56.5 L98.2 56.1 L98.9 55.7 L99.6 55.2 L100.3 54.8 L101 54.4 L101.8 54 L102.5 53.5 L103.2 53.1 L103.9 52.7 L104.6 52.3 L105.4 51.9 L106.1 51.5 L106.8 51.1 L107.5 50.7 L108.2 50.3 L109 49.9 L109.7 49.6 L110.4 49.2 L111.1 48.8 L111.8 48.4 L112.6 48.1 L113.3 47.7 L114 47.4 L114.7 47 L115.4 46.7 L116.2 46.3 L116.9 46 L117.6 45.6 L118.3 45.3 L119 45 L119.8 44.6 L120.5 44.3 L121.2 44 L121.9 43.7 L122.6 43.3 L123.4 43 L124.1 42.7 L124.8 42.4 L125.5 42.1 L126.2 41.8 L127 41.5 L127.7 41.2 L128.4 41 L129.1 40.7 L129.8 40.4 L130.6 40.1 L131.3 39.9 L132 39.6 L132.7 39.3 L133.4 39.1 L134.2 38.8 L134.9 38.6 L135.6 38.3 L136.3 38.1 L137 37.8 L137.8 37.6 L138.5 37.3 L139.2 37.1 L139.9 36.9 L140.6 36.7 L141.4 36.4 L142.1 36.2 L142.8 36 L143.5 35.8 L144.2 35.6 L145 35.4 L145.7 35.2 L146.4 35 L147.1 34.8 L147.8 34.6 L148.6 34.5 L149.3 34.3 L150 34.1 L150.7 33.9 L151.4 33.8 L152.2 33.6 L152.9 33.4 L153.6 33.3 L154.3 33.1 L155 33 L155.8 32.8 L156.5 32.7 L157.2 32.6 L157.9 32.4 L158.6 32.3 L159.4 32.2 L160.1 32 L160.8 31.9 L161.5 31.8 L162.2 31.7 L163 31.6 L163.7 31.5 L164.4 31.4 L165.1 31.3 L165.8 31.2 L166.6 31.1 L167.3 31 L168 30.9 L168.7 30.8 L169.4 30.8 L170.2 30.7 L170.9 30.6 L171.6 30.5 L172.3 30.5 L173 30.4 L173.8 30.4 L174.5 30.3 L175.2 30.3 L175.9 30.2 L176.6 30.2 L177.4 30.2 L178.1 30.1 L178.8 30.1 L179.5 30.1 L180.2 30.1 L181 30 L181.7 30 L182.4 30 L183.1 30 L183.8 30 L184.6 30 L185.3 30 L186 30 L186.7 30 L187.4 30 L188.2 30.1 L188.9 30.1 L189.6 30.1 L190.3 30.1 L191 30.2 L191.8 30.2 L192.5 30.3 L193.2 30.3 L193.9 30.3 L194.6 30.4 L195.4 30.5 L196.1 30.5 L196.8 30.6 L197.5 30.6 L198.2 30.7 L199 30.8 L199.7 30.9 L200.4 30.9 L201.1 31 L201.8 31.1 L202.6 31.2 L203.3 31.3 L204 31.4 L204.7 31.5 L205.4 31.6 L206.2 31.7 L206.9 31.8 L207.6 32 L208.3 32.1 L209 32.2 L209.8 32.3 L210.5 32.5 L211.2 32.6 L211.9 32.7 L212.6 32.9 L213.4 33 L214.1 33.2 L214.8 33.3 L215.5 33.5 L216.2 33.7 L217 33.8 L217.7 34 L218.4 34.2 L219.1 34.3 L219.8 34.5 L220.6 34.7 L221.3 34.9 L222 35.1 L222.7 35.3 L223.4 35.5 L224.2 35.7 L224.9 35.9 L225.6 36.1 L226.3 36.3 L227 36.5 L227.8 36.8 L228.5 37 L229.2 37.2 L229.9 37.4 L230.6 37.7 L231.4 37.9 L232.1 38.2 L232.8 38.4 L233.5 38.7 L234.2 38.9 L235 39.2 L235.7 39.4 L236.4 39.7 L237.1 40 L237.8 40.2 L238.6 40.5 L239.3 40.8 L240 41.1 L240.7 41.4 L241.4 41.6 L242.2 41.9 L242.9 42.2 L243.6 42.5 L244.3 42.8 L245 43.2 L245.8 43.5 L246.5 43.8 L247.2 44.1 L247.9 44.4 L248.6 44.7 L249.4 45.1 L250.1 45.4 L250.8 45.8 L251.5 46.1 L252.2 46.4 L253 46.8 L253.7 47.1 L254.4 47.5 L255.1 47.9 L255.8 48.2 L256.6 48.6 L257.3 49 L258 49.3 L258.7 49.7 L259.4 50.1 L260.2 50.5 L260.9 50.9 L261.6 51.3 L262.3 51.7 L263 52.1 L263.8 52.5 L264.5 52.9 L265.2 53.3 L265.9 53.7 L266.6 54.1 L267.4 54.5 L268.1 55 L268.8 55.4 L269.5 55.8 L270.2 56.3 L271 56.7 L271.7 57.1 L272.4 57.6 L273.1 58 L273.8 58.5 L274.6 59 L275.3 59.4 L276 59.9"/>
+                  <circle class="dot dot--std" cx="81.6" cy="67.1" r="4.5"/>
+                  <circle class="dot dot--std" cx="153.6" cy="33.3" r="4.5"/>
+                  <text x="73" y="64" text-anchor="end" class="t-label">55%</text>
+                  <text x="153.6" y="51.3" text-anchor="middle" class="t-label">65%</text>
+                </svg>
+              </div>
+              <div class="panel">
+                <p class="panel__title">(b) Other policies: where the std target sits</p>
+                <svg class="viz" viewBox="0 16 300 206" role="img" aria-labelledby="pol-t pol-d">
+                  <title id="pol-t">Target of the standardized update for five two-report policies, truth 60%</title>
+                  <desc id="pol-d">Reports 35% and 45%: target 50%. Reports 45% and 55%: target 60%, the truth. Reports 55% and 65%, the example: target 69%. Reports 65% and 75%: target 78%. Reports 75% and 85%: target 86%.</desc>
+                  <line class="guide" x1="150" y1="34" x2="150" y2="186"/>
+                  <text x="157" y="38" class="t-muted">truth 60%</text>
+                  <line class="axis" x1="24" y1="186" x2="276" y2="186"/>
+                  <line class="axis" x1="24" y1="186" x2="24" y2="190"/><line class="axis" x1="66" y1="186" x2="66" y2="190"/><line class="axis" x1="108" y1="186" x2="108" y2="190"/><line class="axis" x1="150" y1="186" x2="150" y2="190"/><line class="axis" x1="192" y1="186" x2="192" y2="190"/><line class="axis" x1="234" y1="186" x2="234" y2="190"/><line class="axis" x1="276" y1="186" x2="276" y2="190"/><text x="24" y="203" text-anchor="middle" class="t-muted">30%</text><text x="108" y="203" text-anchor="middle" class="t-muted">50%</text><text x="192" y="203" text-anchor="middle" class="t-muted">70%</text><text x="276" y="203" text-anchor="middle" class="t-muted">90%</text>
+                  <text x="150" y="219" text-anchor="middle" class="t-muted">reported probability</text>
+                  <line class="guide" x1="45" y1="54" x2="87" y2="54"/>
+                  <circle class="ring ring--ink" cx="45" cy="54" r="3.5"/>
+                  <circle class="ring ring--ink" cx="87" cy="54" r="3.5"/>
+                  <circle class="dot dot--std" cx="108" cy="54" r="4.5"/>
+                  <text x="117" y="58" class="t-label">50%</text>
+                  <line class="guide" x1="87" y1="82" x2="129" y2="82"/>
+                  <circle class="ring ring--ink" cx="87" cy="82" r="3.5"/>
+                  <circle class="ring ring--ink" cx="129" cy="82" r="3.5"/>
+                  <circle class="dot dot--std" cx="150" cy="82" r="4.5"/>
+                  <text x="159" y="86" class="t-label">60%</text>
+                  <line class="guide" x1="129" y1="110" x2="171" y2="110"/>
+                  <circle class="ring ring--ink" cx="129" cy="110" r="3.5"/>
+                  <circle class="ring ring--ink" cx="171" cy="110" r="3.5"/>
+                  <circle class="dot dot--std" cx="188.8" cy="110" r="4.5"/>
+                  <text x="197.8" y="114" class="t-strong">69%</text>
+                  <text x="120" y="114" text-anchor="end" class="t-muted">our example</text>
+                  <line class="guide" x1="171" y1="138" x2="213" y2="138"/>
+                  <circle class="ring ring--ink" cx="171" cy="138" r="3.5"/>
+                  <circle class="ring ring--ink" cx="213" cy="138" r="3.5"/>
+                  <circle class="dot dot--std" cx="224.7" cy="138" r="4.5"/>
+                  <text x="233.7" y="142" class="t-label">78%</text>
+                  <line class="guide" x1="213" y1="166" x2="255" y2="166"/>
+                  <circle class="ring ring--ink" cx="213" cy="166" r="3.5"/>
+                  <circle class="dot dot--std" cx="258" cy="166" r="4.5"/>
+                  <circle class="ring ring--ink ring--over" cx="255" cy="166" r="3.5"/>
+                  <text x="267" y="170" class="t-label">86%</text>
+                </svg>
+                <ul class="viz-legend viz-legend--under" role="list">
+                  <li><svg class="viz-key" viewBox="0 0 12 12" aria-hidden="true"><circle class="ring ring--ink" cx="6" cy="6" r="3.5"/></svg>The policy’s reports</li>
+                  <li><svg class="viz-key" viewBox="0 0 12 12" aria-hidden="true"><circle class="dot dot--std" cx="6" cy="6" r="4.5"/></svg>Target with std</li>
+                </ul>
+              </div>
+            </div>
+            <figcaption><span class="fig__num">Figure 3.</span> The boxed formula for policies that sample two reports equally often, with the truth at 60% <span class="nowrap">(Brier reward, \(\epsilon\to 0\)).</span> The target equals the truth only when the two reports average 50%.</figcaption>
+          </figure>
+
+          <p>In our example, the scales 0.04 and 0.06 turn a 60% event into a 69% target (Figure 3). The target equals the true \(q\) only when all the \(\sigma_y\) are equal. Estimating the std perfectly does not remove the effect, since the formula already assumes a perfect estimate.</p>
+
+          <figure class="fig" id="fig-4">
+            <ul class="viz-legend" role="list">
+              <li><span class="key-line key-line--std" aria-hidden="true"></span>Standardized, one outcome shared by the group</li>
+              <li><span class="key-line key-line--std key-line--hypo" aria-hidden="true"></span>Standardized, if each rollout had its own outcome</li>
+              <li><span class="key-line key-line--center" aria-hidden="true"></span>Centered</li>
+            </ul>
+            <div class="split">
+              <div class="viz-wrap" data-shared="0.050000 0.070711 0.080801 0.086237 0.089420 0.091428 0.092783 0.093752 0.094480 0.095049 0.095506 0.095884 0.096201 0.096472 0.096706 0.096911 0.097092 0.097252 0.097396 0.097525 0.097642 0.097749 0.097846 0.097935 0.098017 0.098093 0.098163 0.098228 0.098289 0.098345 0.098399 0.098448 0.098495 0.098539 0.098581 0.098620 0.098657 0.098692 0.098725 0.098757 0.098787 0.098816 0.098843 0.098870 0.098895 0.098918 0.098941 0.098963 0.098984 0.099005 0.099024 0.099043 0.099061 0.099078 0.099095 0.099111 0.099126 0.099141 0.099156 0.099170 0.099183 0.099197 0.099209" data-own="0.050000 0.056516 0.050110 0.041746 0.034417 0.028594 0.024088 0.020601 0.017878 0.015721 0.013987 0.012574 0.011404 0.010425 0.009595 0.008884 0.008269 0.007732 0.007260 0.006842 0.006469 0.006134 0.005832 0.005559 0.005309 0.005082 0.004872 0.004680 0.004502 0.004337 0.004184 0.004041 0.003908 0.003783 0.003666 0.003556 0.003452 0.003355 0.003262 0.003175 0.003092 0.003013 0.002939 0.002868 0.002800 0.002735 0.002674 0.002615 0.002558 0.002504 0.002452 0.002403 0.002355 0.002309 0.002265 0.002223 0.002182 0.002142 0.002104 0.002068 0.002032 0.001998 0.001965">
+                <svg class="viz" viewBox="0 0 330 244" role="img" aria-labelledby="grp-t grp-d">
+                  <title id="grp-t">Expected push toward the 0.65 report against group size</title>
+                  <desc id="grp-d">With one outcome shared by the group, the standardized push toward 0.65 rises from 0.050 at a group of 2 to 0.097 at 16 and 0.099 at 64, approaching 0.1. If every rollout had its own outcome, it would start at 0.050 at 2, rise to 0.057 at 3, then fall to 0.010 at 16 and 0.002 at 64. With centering alone it is zero at every group size.</desc>
+                  <line class="grid" x1="48" y1="120" x2="300" y2="120"/><line class="grid" x1="48" y1="40" x2="300" y2="40"/>
+                  <line class="axis" x1="48" y1="200" x2="300" y2="200"/><line class="axis" x1="48" y1="200" x2="48" y2="28"/>
+                  <line class="axis" x1="48" y1="200" x2="48" y2="204"/><line class="axis" x1="98.4" y1="200" x2="98.4" y2="204"/><line class="axis" x1="148.8" y1="200" x2="148.8" y2="204"/><line class="axis" x1="199.2" y1="200" x2="199.2" y2="204"/><line class="axis" x1="249.6" y1="200" x2="249.6" y2="204"/><line class="axis" x1="300" y1="200" x2="300" y2="204"/>
+                  <text x="48" y="216" text-anchor="middle" class="t-muted">2</text><text x="98.4" y="216" text-anchor="middle" class="t-muted">4</text><text x="148.8" y="216" text-anchor="middle" class="t-muted">8</text><text x="199.2" y="216" text-anchor="middle" class="t-muted">16</text><text x="249.6" y="216" text-anchor="middle" class="t-muted">32</text><text x="300" y="216" text-anchor="middle" class="t-muted">64</text>
+                  <text x="41" y="204" text-anchor="end" class="t-muted">0</text><text x="41" y="124" text-anchor="end" class="t-muted">0.05</text><text x="41" y="44" text-anchor="end" class="t-muted">0.10</text>
+                  <text x="48" y="14" class="t-muted">expected push toward 0.65</text>
+                  <text x="174" y="235" text-anchor="middle" class="t-muted">group size G</text>
+                  <path class="line line--std line--hypo" d="M48 120 L77.5 109.6 L98.4 119.8 L114.6 133.2 L127.9 144.9 L139.1 154.2 L148.8 161.5 L157.4 167 L165 171.4 L172 174.8 L178.3 177.6 L184.1 179.9 L189.5 181.8 L194.5 183.3 L199.2 184.6 L203.6 185.8 L207.8 186.8 L211.7 187.6 L215.4 188.4 L219 189.1 L222.4 189.7 L225.6 190.2 L228.7 190.7 L231.7 191.1 L234.5 191.5 L237.2 191.9 L239.9 192.2 L242.4 192.5 L244.9 192.8 L247.3 193.1 L249.6 193.3 L251.8 193.5 L254 193.7 L256.1 193.9 L258.2 194.1 L260.2 194.3 L262.1 194.5 L264 194.6 L265.8 194.8 L267.6 194.9 L269.4 195.1 L271.1 195.2 L272.8 195.3 L274.4 195.4 L276 195.5 L277.6 195.6 L279.1 195.7 L280.6 195.8 L282.1 195.9 L283.5 196 L284.9 196.1 L286.3 196.2 L287.6 196.2 L289 196.3 L290.3 196.4 L291.6 196.4 L292.8 196.5 L294.1 196.6 L295.3 196.6 L296.5 196.7 L297.7 196.7 L298.9 196.8 L300 196.9"/>
+                  <line class="line line--center" x1="48" y1="200" x2="300" y2="200"/>
+                  <path class="line line--std" d="M48 120 L77.5 86.9 L98.4 70.7 L114.6 62 L127.9 56.9 L139.1 53.7 L148.8 51.5 L157.4 50 L165 48.8 L172 47.9 L178.3 47.2 L184.1 46.6 L189.5 46.1 L194.5 45.6 L199.2 45.3 L203.6 44.9 L207.8 44.7 L211.7 44.4 L215.4 44.2 L219 44 L222.4 43.8 L225.6 43.6 L228.7 43.4 L231.7 43.3 L234.5 43.2 L237.2 43.1 L239.9 42.9 L242.4 42.8 L244.9 42.7 L247.3 42.6 L249.6 42.6 L251.8 42.5 L254 42.4 L256.1 42.3 L258.2 42.3 L260.2 42.2 L262.1 42.1 L264 42.1 L265.8 42 L267.6 42 L269.4 41.9 L271.1 41.9 L272.8 41.9 L274.4 41.8 L276 41.8 L277.6 41.7 L279.1 41.7 L280.6 41.7 L282.1 41.6 L283.5 41.6 L284.9 41.6 L286.3 41.5 L287.6 41.5 L289 41.5 L290.3 41.4 L291.6 41.4 L292.8 41.4 L294.1 41.4 L295.3 41.4 L296.5 41.3 L297.7 41.3 L298.9 41.3 L300 41.3"/>
+                  <circle class="dot dot--std" cx="48" cy="120" r="4"/><circle class="dot dot--std" cx="98.4" cy="70.7" r="4"/><circle class="dot dot--std" cx="148.8" cy="51.5" r="4"/><circle class="dot dot--std" cx="199.2" cy="45.3" r="4"/><circle class="dot dot--std" cx="249.6" cy="42.6" r="4"/><circle class="dot dot--std" cx="300" cy="41.3" r="4"/>
+                  <text x="300" y="29.3" text-anchor="end" class="t-label">shared outcome</text>
+                  <text x="298" y="142.4" text-anchor="end" class="t-label">own outcome</text>
+                  <text x="54" y="192" class="t-label">centered</text>
+                  <g class="cross" aria-hidden="true"><line class="guide" x1="0" y1="28" x2="0" y2="200"/><circle class="dot dot--center" r="4.5"/><circle class="dot dot--std" r="4.5"/><circle class="dot dot--std" r="4.5"/></g>
+                </svg>
+                <div class="viz-tip" aria-hidden="true" hidden><div class="viz-tip__head">Group of <strong data-v="g"></strong></div><div><span class="key-line key-line--std" aria-hidden="true"></span><strong data-v="shared"></strong> shared</div><div><span class="key-line key-line--std key-line--hypo" aria-hidden="true"></span><strong data-v="own"></strong> own</div><div><span class="key-line key-line--center" aria-hidden="true"></span><strong data-v="center"></strong> centered</div></div>
+              </div>
+              <div class="table-wrap">
+                <table aria-label="Figure 4: expected push toward 0.65 by group size">
+                  <thead><tr><th scope="col" class="num">G</th><th scope="col" class="num">Shared</th><th scope="col" class="num">Own</th><th scope="col" class="num">Centered</th></tr></thead>
+                  <tbody><tr><th scope="row" class="num">2</th><td class="num">0.050</td><td class="num">0.050</td><td class="num">0</td></tr><tr><th scope="row" class="num">4</th><td class="num">0.081</td><td class="num">0.050</td><td class="num">0</td></tr><tr><th scope="row" class="num">8</th><td class="num">0.093</td><td class="num">0.024</td><td class="num">0</td></tr><tr><th scope="row" class="num">16</th><td class="num">0.097</td><td class="num">0.010</td><td class="num">0</td></tr><tr><th scope="row" class="num">32</th><td class="num">0.098</td><td class="num">0.004</td><td class="num">0</td></tr><tr><th scope="row" class="num">64</th><td class="num">0.099</td><td class="num">0.002</td><td class="num">0</td></tr></tbody>
+                </table>
+              </div>
+            </div>
+            <figcaption><span class="fig__num">Figure 4.</span> The same example at every group size, computed exactly. Each rollout reports 0.55 or 0.65 with probability 1/2, and the vertical axis is the expected group-average score-function update on the logit of sampling 0.65 <span class="nowrap">(std with divisor \(G\), \(\epsilon\to 0\)).</span></figcaption>
+          </figure>
+
+          <p>A larger group does not fix this. The bias comes from the group sharing one outcome, not from estimating the std with too few samples, and in Figure 4 it grows toward its limit as the group grows. It fades only if every rollout is scored against its own draw of the outcome, and then only slowly, with about a quarter of it left at \(G=8\). A real event resolves once, so a forecasting group always shares its outcome. In a simulator, rollouts share an outcome when they share a random seed.</p>
+
+          <p>The formula also applies when the response is a decision. Suppose the policy chooses between a safe action that pays 0 and a risky action that pays \(+1\) with probability 0.9 and \(-20\) with probability 0.1, and each group is scored against one realized outcome. The risky action’s expected reward is \(-1.1\), so it should lose. After std normalization, a win and a loss have the same magnitude, and the risky action wins nine times in ten, so the update moves toward it. The formula weights the loss as if it occurred once in 181 draws instead of once in 10. Under a shared outcome, std normalization rewards how often a response wins, not how much it earns on average.</p>
+
+          <p>The qualifications matter. This is a local analysis at a fixed context, for the scoring reward alone, not a convergence theorem for an entire agent. The scales change with the policy, so \(\widetilde q\) is where the current update points, not a fixed destination throughout training. Nor must every distortion produce overconfidence: it can also flatten a distribution or move probability between classes. Excessive sharpening is what <em>Uncalibrated Reasoning</em><sup class="cite">[<a href="#ref-5" aria-label="Reference 5">5</a>]</sup> and AlphaBet<sup class="cite">[<a href="#ref-8" aria-label="Reference 8">8</a>]</sup> observed.</p>
+
+          <p>The scoring rule itself is still proper. The target moves because the update weighs each outcome differently, not because the reward is flawed.</p>
+
+          <h2 id="evidence">In practice: accuracy holds, calibration breaks</h2>
+
+          <p>The analysis predicts a specific signature. Std normalization keeps which answer wins, so the model should still learn which outcome is most likely. It discards the margin, so the probability attached to that outcome should drift. In our example the target moved from 60% to 69%, a different probability for the same top answer. Accuracy should therefore hold while calibration, the match between stated probabilities and observed frequencies, gets worse.</p>
+
+          <p>Figure 1 has exactly this shape. The calibration diagnostics of the same AlphaBet<sup class="cite">[<a href="#ref-8" aria-label="Reference 8">8</a>]</sup> runs show where the loss comes from (Figure 5). With std, the model is right about 47% of the time but puts 67% to 73% on its top answer. Without std, the two stay within four points of each other. Under the Brier reward, top-label calibration error is 0.192 with std and 0.034 without. The std model is more confident without being more reliable.</p>
+
+          <figure class="fig" id="fig-5">
+            <ul class="viz-legend" role="list">
+              <li><svg class="viz-key" viewBox="0 0 12 12" aria-hidden="true"><circle class="ring ring--ink" cx="6" cy="6" r="3.5"/></svg>How often the top answer was right</li>
+              <li><svg class="viz-key" viewBox="0 0 12 12" aria-hidden="true"><circle class="dot dot--ink" cx="6" cy="6" r="4.5"/></svg>How sure the model said it was</li>
+            </ul>
+            <div class="panels">
+              <div class="panel">
+                <p class="panel__title">Trained with Brier reward</p>
+                <svg class="viz" viewBox="0 0 300 126" role="img" aria-labelledby="cal-b-t cal-b-d">
+                  <title id="cal-b-t">Trained with Brier reward: accuracy against average confidence</title>
+                  <desc id="cal-b-d">With std: correct 47.3% of the time, average confidence 66.5%. Without std: correct 45.7% of the time, average confidence 47.0%.</desc>
+                  <line class="axis" x1="64.8" y1="104" x2="64.8" y2="108"/><line class="axis" x1="122.2" y1="104" x2="122.2" y2="108"/><line class="axis" x1="179.8" y1="104" x2="179.8" y2="108"/><line class="axis" x1="237.2" y1="104" x2="237.2" y2="108"/>
+                  <line class="axis" x1="36" y1="104" x2="266" y2="104"/>
+                  <text x="64.8" y="120" text-anchor="middle" class="t-muted">40%</text><text x="122.2" y="120" text-anchor="middle" class="t-muted">50%</text><text x="179.8" y="120" text-anchor="middle" class="t-muted">60%</text><text x="237.2" y="120" text-anchor="middle" class="t-muted">70%</text>
+                  <text x="36" y="16" class="t-strong">With std</text>
+                  <line class="line line--std" x1="106.7" y1="36" x2="217.1" y2="36"/>
+                  <circle class="ring ring--std" cx="106.7" cy="36" r="3.5"/>
+                  <circle class="dot dot--std" cx="217.1" cy="36" r="4.5"/>
+                  <text x="97.7" y="40" text-anchor="end">47.3%</text>
+                  <text x="226.1" y="40">66.5%</text>
+                  <text x="36" y="66" class="t-strong">Without std</text>
+                  <circle class="dot dot--center" cx="105" cy="86" r="4.5"/>
+                  <circle class="ring ring--center ring--over" cx="97.5" cy="86" r="3.5"/>
+                  <text x="88.5" y="90" text-anchor="end">45.7%</text>
+                  <text x="114" y="90">47.0%</text>
+                </svg>
+              </div>
+              <div class="panel">
+                <p class="panel__title">Trained with log reward</p>
+                <svg class="viz" viewBox="0 0 300 126" role="img" aria-labelledby="cal-l-t cal-l-d">
+                  <title id="cal-l-t">Trained with log reward: accuracy against average confidence</title>
+                  <desc id="cal-l-d">With std: correct 46.9% of the time, average confidence 72.8%. Without std: correct 45.1% of the time, average confidence 41.6%.</desc>
+                  <line class="axis" x1="64.8" y1="104" x2="64.8" y2="108"/><line class="axis" x1="122.2" y1="104" x2="122.2" y2="108"/><line class="axis" x1="179.8" y1="104" x2="179.8" y2="108"/><line class="axis" x1="237.2" y1="104" x2="237.2" y2="108"/>
+                  <line class="axis" x1="36" y1="104" x2="266" y2="104"/>
+                  <text x="64.8" y="120" text-anchor="middle" class="t-muted">40%</text><text x="122.2" y="120" text-anchor="middle" class="t-muted">50%</text><text x="179.8" y="120" text-anchor="middle" class="t-muted">60%</text><text x="237.2" y="120" text-anchor="middle" class="t-muted">70%</text>
+                  <text x="36" y="16" class="t-strong">With std</text>
+                  <line class="line line--std" x1="104.4" y1="36" x2="253.3" y2="36"/>
+                  <circle class="ring ring--std" cx="104.4" cy="36" r="3.5"/>
+                  <circle class="dot dot--std" cx="253.3" cy="36" r="4.5"/>
+                  <text x="95.4" y="40" text-anchor="end">46.9%</text>
+                  <text x="262.4" y="40">72.8%</text>
+                  <text x="36" y="66" class="t-strong">Without std</text>
+                  <line class="line line--center" x1="94.1" y1="86" x2="74" y2="86"/>
+                  <circle class="ring ring--center" cx="94.1" cy="86" r="3.5"/>
+                  <circle class="dot dot--center" cx="74" cy="86" r="4.5"/>
+                  <text x="65" y="90" text-anchor="end">41.6%</text>
+                  <text x="103.1" y="90">45.1%</text>
+                </svg>
+              </div>
+            </div>
+            <figcaption><span class="fig__num">Figure 5.</span> Accuracy against confidence at step 39 of the AlphaBet<sup class="cite">[<a href="#ref-8" aria-label="Reference 8">8</a>]</sup> ablation, on the forecasts valid under both variants.</figcaption>
+          </figure>
+
+          <p>The same signature appears outside our setup. On synthetic data with binary stochastic outcomes, Bereket and Leskovec<sup class="cite">[<a href="#ref-5" aria-label="Reference 5">5</a>]</sup> report an accuracy of 0.75 for GRPO both with and without std, while expected calibration error, the average gap between stated confidence and observed frequency, is 0.239 with std and 0.002 without. PPO and RLOO, which have no within-group std, are also well calibrated in their experiments.</p>
+
+          <p>Recent systems have made the same choice. Turtel et al.<sup class="cite">[<a href="#ref-4" aria-label="Reference 4">4</a>]</sup>, OpenForecaster<sup class="cite">[<a href="#ref-7" aria-label="Reference 7">7</a>]</sup>, and RLCR<sup class="cite">[<a href="#ref-6" aria-label="Reference 6">6</a>]</sup> all keep group centering and drop std normalization. Turtel et al. argue that it erases the asymmetry between small gains on correct forecasts and large penalties on less frequent mistakes.</p>
+
+          <p>RLCR is the instructive case. It trains a model to answer a question and state its confidence, with a correctness reward plus a Brier score on the confidence. Its verifier is deterministic, so std normalization might look harmless. But the model does not know whether its answer is correct when it states a confidence, so from the policy’s side correctness is an outcome like any other. What matters is whether the model is rewarded for weighing outcomes it cannot know, even when nothing in the world is random.</p>
+
+          <p>These are different kinds of evidence. Only an ablation isolates the effect of std normalization, and even an ablation at fixed hyperparameters shows the effect within one training recipe, not a ranking of algorithms after exhaustive tuning. Within those limits, the two ablations agree. With std normalization the model still picks the right answer, but it no longer knows how sure to be.</p>
+
+          <h2 id="guideline">So, to std or not to std?</h2>
+
+          <p>The answer turns on one question. Is the reward fixed once the response is written, as when a verifier checks an answer, or does it also depend on an outcome the model cannot know when it responds? Whether the reward is binary or continuous does not matter.</p>
+
+          <p><strong>If the reward is fixed once the response is written, std normalization is an optimization choice.</strong> Math answers, unit tests, and fixed rubrics fall here. The denominator shifts training effort between prompts without changing what counts as a good response, which is why Dr. GRPO<sup class="cite">[<a href="#ref-2" aria-label="Reference 2">2</a>]</sup> and Ge et al.<sup class="cite">[<a href="#ref-3" aria-label="Reference 3">3</a>]</sup> can both be right. Try it both ways and keep the version that does better on your metrics.</p>
+
+          <p><strong>If the reward depends on an unknown outcome that the whole group shares, drop std normalization.</strong> This covers a forecast of an event that has not resolved, a stated confidence in the model’s own answer, and a decision judged by one logged result. In these tasks the relative size of rewards across outcomes is what the model has to learn, and std normalization divides it away. Keep the group mean and use \(A_i=r_i-\bar r\).</p>
+
+          <p>One case sits in between. When the randomness is drawn separately for each rollout, as with a sampled LLM judge or a reseeded simulator, the outcome reweighting fades as the group grows and only the prompt reweighting is left. It fades slowly, with about a quarter left at \(G=8\) in our example (Figure 4), so small groups still carry part of the distortion. Table 1 lists the common reward designs.</p>
+
+          <figure class="fig" id="tab-1">
+            <div class="table-wrap">
+              <table role="table" aria-label="Table 1: to std or not to std, by reward design">
+                <thead role="rowgroup">
+                  <tr role="row"><th scope="col" role="columnheader">If the reward is</th><th scope="col" role="columnheader">Std normalization</th><th scope="col" role="columnheader">What to do</th></tr>
+                </thead>
+                <tbody role="rowgroup">
+                  <tr role="row">
+                    <th scope="row" role="rowheader"><span class="guide__name">A deterministic check</span><span class="guide__eg">math answers, unit tests, a fixed rubric</span></th>
+                    <td role="cell" data-label="Std normalization">reweights prompts</td>
+                    <td role="cell"><span class="verdict">Try both</span><span class="guide__eg">an optimization choice</span></td>
+                  </tr>
+                  <tr role="row">
+                    <th scope="row" role="rowheader"><span class="guide__name">A proper score on a reported probability</span><span class="guide__eg">forecasts, confidence in the model’s own answer</span></th>
+                    <td role="cell" data-label="Std normalization">reweights outcomes</td>
+                    <td role="cell"><span class="verdict verdict--drop">Drop it</span><span class="guide__eg">it changes the objective</span></td>
+                  </tr>
+                  <tr role="row">
+                    <th scope="row" role="rowheader"><span class="guide__name">A payoff from one realized outcome</span><span class="guide__eg">bets, trades, decisions judged by a logged result</span></th>
+                    <td role="cell" data-label="Std normalization">reweights outcomes</td>
+                    <td role="cell"><span class="verdict verdict--drop">Drop it</span><span class="guide__eg">it changes the objective</span></td>
+                  </tr>
+                  <tr role="row">
+                    <th scope="row" role="rowheader"><span class="guide__name">A noisy score drawn separately for each rollout</span><span class="guide__eg">a sampled LLM judge, a reseeded simulator</span></th>
+                    <td role="cell" data-label="Std normalization">reweights prompts once the group is large</td>
+                    <td role="cell"><span class="verdict">Try both</span><span class="guide__eg">check small groups</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <figcaption><span class="fig__num">Table 1.</span> To std or not to std, by reward design. “Drop it” means keeping only the group mean, \(A_i=r_i-\bar r\).</figcaption>
+          </figure>
+
+          <div class="notes" role="group" aria-labelledby="notes-title">
+            <div class="notes__title" id="notes-title">Practical notes</div>
+            <dl>
+              <div><dt>Drop</dt><dd>Use \(A_i=r_i-\bar r\). The group mean stays as the baseline, so training still needs no critic. In TRL<sup class="cite">[<a href="#ref-9" aria-label="Reference 9">9</a>]</sup>, set <code>scale_rewards=False</code>.</dd></div>
+              <div><dt>Retune</dt><dd>Advantages shrink, from \(\pm1\) to \(\pm0.04\) or \(\pm0.06\) in our example, so revisit the learning rate, KL weight, and clipping range. To restore the scale, multiply every advantage by one fixed constant, which leaves the balance between outcomes intact.</dd></div>
+              <div><dt>Measure</dt><dd>With probability outputs, track a proper score and a calibration measure next to accuracy. Accuracy alone would have favored the run with std in Figure 1. On deterministic tasks, compare results by prompt difficulty, which is where the weight moves.</dd></div>
+            </dl>
+          </div>
+
+          <p>That is how one small normalization can help in one paper and hurt in another. It reweights prompts in one and outcomes in the other.</p>
+
+          <p class="kicker"><span class="kicker__label">Takeaway</span> <span>When std normalization reweights prompts, <strong>try both</strong>.</span> <span>When it reweights outcomes, <strong>drop it</strong>.</span></p>
+
+          <section class="endmatter" aria-labelledby="references">
+            <h2 id="references">References</h2>
+            <ol class="entries" role="list">
+              <li id="ref-1"><span class="entry__key">[1]</span><div class="entry__body">Zhihong Shao et al. <a class="entry__title" href="https://arxiv.org/abs/2402.03300">DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models</a>. 2024. arXiv:2402.03300.</div></li>
+              <li id="ref-2"><span class="entry__key">[2]</span><div class="entry__body">Zichen Liu et al. <a class="entry__title" href="https://arxiv.org/abs/2503.20783">Understanding R1-Zero-Like Training: A Critical Perspective</a>. 2025. arXiv:2503.20783.</div></li>
+              <li id="ref-3"><span class="entry__key">[3]</span><div class="entry__body">Cheng Ge, Caitlyn Heqi Yin, Hao Liang, and Jiawei Zhang. <a class="entry__title" href="https://arxiv.org/abs/2601.23135">Why GRPO Needs Normalization: A Local-Curvature Perspective on Adaptive Gradients</a>. 2026. arXiv:2601.23135.</div></li>
+              <li id="ref-4"><span class="entry__key">[4]</span><div class="entry__body">Benjamin Turtel et al. <a class="entry__title" href="https://arxiv.org/abs/2505.17989">Outcome-based Reinforcement Learning to Predict the Future</a>. 2025. arXiv:2505.17989.</div></li>
+              <li id="ref-5"><span class="entry__key">[5]</span><div class="entry__body">Michael Bereket and Jure Leskovec. <a class="entry__title" href="https://arxiv.org/abs/2508.11800">Uncalibrated Reasoning: GRPO Induces Overconfidence for Stochastic Outcomes</a>. 2025. arXiv:2508.11800.</div></li>
+              <li id="ref-6"><span class="entry__key">[6]</span><div class="entry__body">Mehul Damani et al. <a class="entry__title" href="https://arxiv.org/abs/2507.16806">Beyond Binary Rewards: Training LMs to Reason about Their Uncertainty</a>. 2025. arXiv:2507.16806.</div></li>
+              <li id="ref-7"><span class="entry__key">[7]</span><div class="entry__body">Nikhil Chandak et al. <a class="entry__title" href="https://arxiv.org/abs/2512.25070">Scaling Open-Ended Reasoning To Predict the Future</a>. 2025. arXiv:2512.25070.</div></li>
+              <li id="ref-8"><span class="entry__key">[8]</span><div class="entry__body">Liqin Ye et al. <a class="entry__title" href="https://arxiv.org/abs/2610.22684">AlphaBet: Reinforcement Learning for LLM Event Forecasting Agents</a>. 2026. arXiv:2610.22684.</div></li>
+              <li id="ref-9"><span class="entry__key">[9]</span><div class="entry__body">Hugging Face. <a class="entry__title" href="https://huggingface.co/docs/trl/main/en/grpo_trainer">TRL documentation: GRPO Trainer</a>. 2026.</div></li>
+            </ol>
+          </section>
+
+          <section class="endmatter cite-this" aria-labelledby="cite-this">
+            <h2 id="cite-this">Citation</h2>
+            <p class="cite-this__intro">If you find this useful, please consider citing it.</p>
+            <figure class="bibtex">
+              <button type="button" class="bibtex__copy" aria-label="Copy BibTeX entry" title="Copy">
+                <svg class="bibtex__ic bibtex__ic--copy" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.3"/><path d="M10.5 5.5V3.3A1.3 1.3 0 0 0 9.2 2H3.3A1.3 1.3 0 0 0 2 3.3V9.2a1.3 1.3 0 0 0 1.3 1.3h2.2"/></svg>
+                <svg class="bibtex__ic bibtex__ic--done" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.3 8.5l3 3 6.4-6.9"/></svg>
+              </button>
+              <span class="visually-hidden bibtex__status" role="status"></span>
+              <pre><code>@misc{ye2026std,
+  author = {Ye, Liqin},
+  title  = {To Std or Not to Std?},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://liqinye.github.io/blog/to-std-or-not-to-std/},
+  note   = {Blog post}
+}</code></pre>
+            </figure>
+          </section>
+
+        </div>
+      </div>
+
+    </article>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {   /* math: the two deferred KaTeX scripts have run by now; without them, or without KaTeX's stylesheet, the TeX stays readable as text */
+  if (!window.katex || !window.renderMathInElement || window.katexCssFailed) return;
+  renderMathInElement(document.querySelector('.post'), {
+    delimiters: [{ left: '\\[', right: '\\]', display: true }, { left: '\\(', right: '\\)', display: false }],
+    throwOnError: false
+  });
+  document.querySelectorAll('.post .katex').forEach(function (k) {   /* a formula and the punctuation after it are tied together (.math-keep in the stylesheet says why) */
+    var box = k.parentNode, t = box.nextSibling, m = t && t.nodeType === 3 && /^[.,;:!?)\]’”]+/.exec(t.nodeValue);   /* box: the span auto-render puts round each formula */
+    if (!m || box.tagName !== 'SPAN' || box.className) return;
+    box.className = 'math-keep'; box.appendChild(document.createTextNode(m[0]));
+    t.nodeValue = t.nodeValue.slice(m[0].length);
+  });
+});
+</script>
+<script>
+(function () {   /* contents: mark the section being read (the last heading to have reached the upper third of the window) */
+  var links = [].slice.call(document.querySelectorAll('.post-toc a')); if (!links.length) return;
+  var heads = links.map(function (a) { return document.getElementById(a.getAttribute('href').slice(1)); });
+  var ticking = false, was = -2, list = links[0].parentNode.parentNode;
+  function mark() {
+    ticking = false;
+    var line = Math.max(110, window.innerHeight * 0.3), on = -1;
+    for (var i = 0; i < heads.length; i++) { if (heads[i] && heads[i].getBoundingClientRect().top <= line) on = i; }
+    if (window.innerHeight + window.pageYOffset >= document.documentElement.scrollHeight - 2) {   /* at the end of the page the last entry is being read, however tall the window… */
+      var k = links.map(function (a) { return a.getAttribute('href'); }).indexOf(location.hash), h = heads[k];
+      on = h && h.getBoundingClientRect().top > 0 ? k : heads.length - 1;   /* …unless the address names another whose heading is in the window too: a window so tall that the page ended before the link could bring that heading to the top. It is the one the reader asked for */
+    }
+    links.forEach(function (a, i) { if (i === on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
+    if (on !== was && list.scrollHeight > list.clientHeight + 1) {   /* a list too tall for the window scrolls (stylesheet): when the mark moves to an entry out of sight, the list follows it */
+      var c = links[Math.max(on, 0)].getBoundingClientRect(), b = list.getBoundingClientRect();
+      if (c.top < b.top + 6) list.scrollTop -= b.top + 6 - c.top; else if (c.bottom > b.bottom - 6) list.scrollTop += c.bottom - b.bottom + 6;
+    }
+    was = on;
+  }
+  window.addEventListener('scroll', function () { if (!ticking) { ticking = true; requestAnimationFrame(mark); } }, { passive: true });
+  window.addEventListener('hashchange', mark);   /* a link followed at the end of the page moves nothing, so no scroll event comes */
+  mark();
+})();
+</script>
+<script>
+(function () {   /* Figure 4: a crosshair that reads every series at one group size. Pointer: move or tap. Keyboard and assistive technology: a native
+                     range input, hidden to the eye, whose value text carries the readout (arrows, Home/End, Page Up/Down, swipe up/down in a touch screen reader). */
+  function attach(id, c) {
+    var wrap = document.querySelector('#' + id + ' .viz-wrap'); if (!wrap) return;
+    var svg = wrap.querySelector('svg'), cross = svg.querySelector('.cross'), tip = wrap.querySelector('.viz-tip');
+    var hair = cross.querySelector('line'), dots = cross.querySelectorAll('circle'), slots = tip.querySelectorAll('[data-v]'), v = c.start;
+    c.init && c.init(wrap);
+    var range = document.createElement('input');
+    range.type = 'range'; range.className = 'viz-range'; range.min = c.min; range.max = c.max; range.step = 1; range.value = v;
+    range.setAttribute('aria-label', c.label); range.setAttribute('aria-valuetext', c.say(v));
+    wrap.insertBefore(range, tip);
+    function read(nv) {
+      v = c.clamp(nv);
+      var x = c.x0 + (c.x1 - c.x0) * c.frac(v), ys = c.ys(v), txt = c.text(v), i;
+      hair.setAttribute('x1', x); hair.setAttribute('x2', x);
+      for (i = 0; i < dots.length; i++) { dots[i].setAttribute('cx', x); dots[i].setAttribute('cy', c.y0 + (c.y1 - c.y0) * ys[i]); }
+      for (i = 0; i < slots.length; i++) slots[i].textContent = txt[i];
+      range.value = v; range.setAttribute('aria-valuetext', c.say(v));
+      tip.hidden = false; wrap.classList.add('is-reading');
+    }
+    function rest() { tip.hidden = true; wrap.classList.remove('is-reading'); }
+    function point(e) { var r = svg.getBoundingClientRect(); read(c.value(((e.clientX - r.left) / r.width * c.vw - c.x0) / (c.x1 - c.x0))); }
+    wrap.addEventListener('click', point);   /* a tap sends no pointermove: read where it landed */
+    var finger = null;   /* where a single finger landed; true once it has moved sideways */
+    wrap.addEventListener('pointerdown', function (e) {
+      if (e.pointerType !== 'touch') return;
+      if (e.isPrimary) finger = { x: e.clientX, y: e.clientY }; else { finger = null; rest(); }   /* a second finger: a pinch, not a reading */
+    });
+    wrap.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch') {   /* a finger that sets off up or down is scrolling the page: it reads only once it has moved sideways */
+        if (!e.isPrimary || !finger) return;
+        if (finger !== true) { var dx = Math.abs(e.clientX - finger.x), dy = Math.abs(e.clientY - finger.y); if (dx < 10 || dx < dy) return; finger = true; }
+      }
+      point(e);
+    });
+    wrap.addEventListener('pointercancel', rest);
+    wrap.addEventListener('pointerleave', function (e) { if (e.pointerType === 'mouse' && document.activeElement !== range) rest(); });   /* a touch readout stays */
+    document.addEventListener('pointerdown', function (e) { if (!wrap.contains(e.target) && document.activeElement !== range) rest(); });
+    range.addEventListener('input', function () { read(+range.value); });
+    range.addEventListener('focus', function () { read(v); if (range.matches(':focus-visible')) wrap.scrollIntoView({ block: 'nearest' }); });
+    range.addEventListener('blur', rest);
+    range.addEventListener('keydown', function (e) { if (e.key === 'Escape') rest(); });
+  }
+  var shared = [], own = [];
+  attach('fig-4', { vw: 330, x0: 48, x1: 300, y0: 200, y1: 40, start: 16, min: 2, max: 64, label: 'Group size, to read the chart of Figure 4',
+    say: function (g) { return 'Group of ' + g + ': one shared outcome ' + shared[g - 2].toFixed(3) + ', own outcome per rollout ' + own[g - 2].toFixed(3) + ', centered 0'; },
+    init: function (wrap) { shared = wrap.getAttribute('data-shared').split(' ').map(Number); own = wrap.getAttribute('data-own').split(' ').map(Number); },
+    clamp: function (g) { return Math.min(64, Math.max(2, Math.round(g))); },
+    value: function (t) { return Math.pow(2, 1 + 5 * t); }, frac: function (g) { return (Math.log(g) / Math.LN2 - 1) / 5; },
+    ys: function (g) { return [0, shared[g - 2] / 0.1, own[g - 2] / 0.1]; },
+    text: function (g) { return [String(g), shared[g - 2].toFixed(3), own[g - 2].toFixed(3), '0']; } });
+})();
+</script>
+<script>
+(function () {   /* reference markers [1], and a cross-reference to a note that is not beside it: on a hover-capable pointer, hovering one, or reaching it
+                     with the keyboard, shows the entry in a small card beside it. The card is a visual preview only (the link still jumps to the entry), so
+                     it stays out of the accessibility tree. */
+  if (!window.matchMedia || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+  var pop = document.createElement('div'), timer = null, owner = null;
+  pop.className = 'pop'; pop.setAttribute('aria-hidden', 'true'); pop.hidden = true;
+  document.body.appendChild(pop);
+  function place() {
+    if (!owner || pop.hidden) return;
+    var r = owner.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight, gap = 10, edge = 12;
+    var left = Math.min(Math.max(edge, r.left + r.width / 2 - w / 2), document.documentElement.clientWidth - w - edge);
+    var head = document.querySelector('.site-header');
+    var above = r.top - h - gap > (head ? head.getBoundingClientRect().bottom : 0) + 9;   /* stay clear of the pinned header, one row or two */
+    pop.classList.toggle('pop--below', !above);
+    pop.style.left = (left + window.pageXOffset) + 'px';
+    pop.style.top = ((above ? r.top - h - gap : r.bottom + gap) + window.pageYOffset) + 'px';
+  }
+  function show(a) {
+    var target = document.getElementById(a.getAttribute('href').slice(1)); if (!target) return;
+    var from = target.querySelector('.entry__body') || target, copy = document.createElement('div');
+    [].forEach.call(from.childNodes, function (n) { copy.appendChild(n.cloneNode(true)); });   /* the entry's content, not its box: a note keeps its place in the margin */
+    copy.querySelectorAll('[id]').forEach(function (n) { n.removeAttribute('id'); });
+    copy.querySelectorAll('a').forEach(function (n) { n.tabIndex = -1; });
+    pop.textContent = ''; pop.appendChild(copy); pop.hidden = false; owner = a; place();
+  }
+  function hide() { pop.hidden = true; owner = null; }
+  function later() { clearTimeout(timer); timer = setTimeout(hide, 300); }
+  document.querySelectorAll('sup.cite a, a.xref').forEach(function (a) {
+    a.addEventListener('mouseenter', function () { clearTimeout(timer); show(a); });
+    a.addEventListener('focus', function () { if (!a.matches(':focus-visible')) return; clearTimeout(timer); show(a); });   /* keyboard focus only */
+    a.addEventListener('mouseleave', later);
+    a.addEventListener('blur', later);
+    a.addEventListener('click', function () { clearTimeout(timer); hide(); });   /* following a marker goes to the entry itself: its card closes at once */
+  });
+  pop.addEventListener('mouseenter', function () { clearTimeout(timer); });
+  pop.addEventListener('mouseleave', later);
+  window.addEventListener('scroll', place, { passive: true });
+  window.addEventListener('resize', hide);
+  window.addEventListener('wheel', hide, { passive: true });
+  window.addEventListener('touchmove', hide, { passive: true });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
+})();
+</script>
+<script>
+(function () {   /* boxes that scroll sideways (a wide table, a long equation on a phone) can be reached and scrolled from the keyboard in every browser */
+  var boxes = [].slice.call(document.querySelectorAll('.table-wrap, .eq'));
+  function mark() {
+    var cover = 2.5 * parseFloat(getComputedStyle(document.documentElement).fontSize);   /* the 2.5rem of paper that hides the edge of .table-wrap[tabindex] */
+    boxes.forEach(function (el) {
+      var x = el.scrollLeft;
+      el.classList.remove('is-tight');
+      var over = el.scrollWidth - el.clientWidth;
+      if (over > 1 && over < cover && !el.classList.contains('eq')) { el.classList.add('is-tight'); el.scrollLeft = x; }   /* a table cut by less than the cover would show no edge: it is set wider (.is-tight) and keeps its place */
+      if (over > 1) { el.tabIndex = 0; el.setAttribute('role', 'group'); if (!el.hasAttribute('aria-label')) el.setAttribute('aria-label', el.classList.contains('eq') ? 'Equation, scrolls sideways' : 'Table, scrolls sideways'); }
+      else { el.removeAttribute('tabindex'); el.removeAttribute('role'); el.removeAttribute('aria-label'); }
+    });
+  }
+  window.addEventListener('load', mark); window.addEventListener('resize', mark); document.addEventListener('toggle', mark, true); mark();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(mark);
+})();
+</script>
+<script>
+(function () {   /* a section link opened from outside: the math and the web fonts arrive after the browser's first scroll and move the text, so the target is put back
+                     on its margin whenever the article changes height, until the reader touches the page or a few seconds have passed. Fresh arrivals only: on a
+                     reload or a trip back the browser restores the reader's own position, and that is left alone. */
+  var nav = window.performance && performance.getEntriesByType && performance.getEntriesByType('navigation')[0], t = null;
+  if (!nav || nav.type !== 'navigate' || !window.ResizeObserver) return;
+  try { t = document.getElementById(decodeURIComponent(location.hash.slice(1))); } catch (e) {}
+  if (!t) return;
+  var ro = new ResizeObserver(function () {
+    var off = t.getBoundingClientRect().top - parseFloat(getComputedStyle(t).scrollMarginTop);
+    if (Math.abs(off) > 1) t.scrollIntoView({ behavior: 'instant' });   /* honours scroll-margin-top */
+  });
+  function stop() { ro.disconnect(); }
+  ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (e) { window.addEventListener(e, stop, { passive: true, once: true }); });
+  ro.observe(document.querySelector('.post'));
+  window.addEventListener('load', function () { setTimeout(stop, 4000); });
+})();
+</script>
+<script>
+(function () {   /* print: the folded tables are part of the article, so they open for the printer and close again afterwards */
+  var folds = [].slice.call(document.querySelectorAll('details.fig__data'));
+  window.addEventListener('beforeprint', function () { folds.forEach(function (d) { d._was = d.open; d.open = true; }); });
+  window.addEventListener('afterprint', function () { folds.forEach(function (d) { d.open = !!d._was; }); });
+})();
+</script>
+<script>
+(function () {   /* the BibTeX entry: an icon button copies it to the clipboard. The icon turns to a tick, and the tooltip and a status line (for assistive
+                     technology) say so; without clipboard access the entry is selected instead, ready for the keyboard shortcut */
+  var btn = document.querySelector('.bibtex__copy'), box = document.querySelector('.bibtex pre'), status = document.querySelector('.bibtex__status');
+  if (!btn || !box) return;
+  var base = btn.title, timer = null;
+  function flash(msg, done) {
+    clearTimeout(timer); btn.title = msg; if (status) status.textContent = msg;
+    if (done) btn.setAttribute('data-copied', ''); else btn.removeAttribute('data-copied');
+    timer = setTimeout(function () { btn.title = base; if (status) status.textContent = ''; btn.removeAttribute('data-copied'); }, 1800);
+  }
+  function selectBox() { var r = document.createRange(); r.selectNodeContents(box); var s = window.getSelection(); s.removeAllRanges(); s.addRange(r); }
+  btn.addEventListener('click', function () {
+    var text = box.textContent;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { flash('Copied', true); }, function () { selectBox(); flash('Selected: press ⌘C or Ctrl+C', false); });
+    } else { selectBox(); flash('Selected: press ⌘C or Ctrl+C', false); }
+  });
+})();
+</script>

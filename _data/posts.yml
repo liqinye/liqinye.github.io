@@ -1,0 +1,7 @@
+# Blog posts, newest first. Each: title, dek (standfirst), url (the post's permalink), date (YYYY-MM-DD), read.
+# The post itself is a page under blog/ with `layout: default` and `stylesheet: /assets/css/post.css`; see blog/to-std-or-not-to-std.html.
+- title: "To Std or Not to Std?"
+  dek: A tuning knob on some rewards, a silent change of objective on others.
+  url: /blog/to-std-or-not-to-std/
+  date: 2026-12-01
+  read: 12 min read
